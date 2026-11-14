@@ -18,17 +18,21 @@ export const DEFAULT_SETTINGS = {
   dedupe_min: '2',            // repeat punches inside this window are ignored
   correction_window_days: '3',
   annual_extra_day_every_2_years: 'false',
-  device_alert_min: '30',
+  device_alert_min: '30',     // a reader silent this long is reported as not connected (0 = never)
+  device_clock_tolerance_min: '5',   // a punch dated further ahead than this is refused: the reader's clock is wrong
+  device_max_age_days: '90',  // a punch older than this is refused when it comes from a reader (0 = no limit); the file import has no limit
   probation_months: '2',      // new employees start on probation for this long
   probation_alert_days: '14', // HR is reminded this many days before a probation ends
   absence_alert_days: '3',    // absent this many working days in a row without leave: HR and supervisor are alerted
   annual_leave_during_probation: 'false', // annual leave opens once the probation is confirmed
   annual_prorate_first_year: 'true',      // someone who starts in October gets 3/12 of the year's annual leave
   carry_over_max_days: '0',               // unused annual leave days moved into the next year (0 = none)
+  overtime_needs_approval: 'true',        // overtime counts for pay only after someone approves it
+  permission_max_hours: '3',              // the longest permission (a few hours off inside a working day)
   approval_reminder_days: '2',            // a request waiting this long is chased, and HR is told
 };
 // Settings that are yes/no rather than numbers.
-export const BOOLEAN_SETTINGS = ['annual_extra_day_every_2_years', 'annual_leave_during_probation', 'annual_prorate_first_year'];
+export const BOOLEAN_SETTINGS = ['annual_extra_day_every_2_years', 'annual_leave_during_probation', 'annual_prorate_first_year', 'overtime_needs_approval'];
 
 export async function getSettings() {
   const rows = await q('SELECT key, value FROM settings');

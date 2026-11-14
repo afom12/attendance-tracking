@@ -147,9 +147,11 @@ export default function Dashboard({ user }) {
 
         <Panel className="span-6" title="Fingerprint readers" icon="finger">
           {d.devices.length ? <ul className="devices">{d.devices.map(x => <li key={x.id}>
-            <span className={'pulse ' + (x.online ? 'on' : 'off')} /><div className="grow"><strong>{x.name}</strong>
-              <small>{x.last_sync_at ? `Last heard from ${fmtDate(x.last_sync_at)} ${fmtTime(x.last_sync_at)}` : 'Never connected'}</small></div>
-            <span className={'tag ' + (x.online ? 'good' : 'bad')}>{x.online ? 'Online' : 'Offline'}</span></li>)}</ul>
+            <span className={'pulse ' + (x.state === 'online' ? 'on' : x.state === 'offline' ? 'off' : 'wait')} /><div className="grow"><strong>{x.name}</strong>
+              <small>{x.last_sync_at ? `Last heard from ${fmtDate(x.last_sync_at)} ${fmtTime(x.last_sync_at)} · ${x.punches_today} punch${x.punches_today === 1 ? '' : 'es'} today` : 'Never connected'}</small></div>
+            {['hr', 'admin'].includes(user.role) && (x.state === 'offline' || x.state === 'never')
+              ? <Link className={'tag ' + (x.state === 'offline' ? 'bad' : 'warn')} to="/settings?tab=Devices">{x.state_text}</Link>
+              : <span className={'tag ' + (x.state === 'online' ? 'good' : x.state === 'offline' ? 'bad' : x.state === 'never' ? 'warn' : '')}>{x.state_text}</span>}</li>)}</ul>
             : <p className="hint">{['hr', 'admin'].includes(user.role) ? <>No reader is registered yet. Add one in <Link to="/settings">Settings</Link>.</> : 'Reader status is shown to HR.'}</p>}
         </Panel>
       </div>

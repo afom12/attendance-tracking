@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { api, store, getToken, usePrefs, Field, ErrorNote, useAction, Avatar, Modal, Icon, Brand, PasswordInput, ThemePicker } from './lib.jsx';
+import { api, store, usePrefs, Field, ErrorNote, useAction, Avatar, Modal, Icon, Brand, PasswordInput, ThemePicker } from './lib.jsx';
 import Home from './pages/Home.jsx';
 import { MyAttendance, MyLeave } from './pages/Mine.jsx';
 import { TeamToday, Approvals, Exceptions } from './pages/Team.jsx';
@@ -9,6 +9,7 @@ import { Reports, LeaveCalendar } from './pages/Reports.jsx';
 import Settings from './pages/Settings.jsx';
 import Notifications from './pages/Notifications.jsx';
 import Dashboard from './pages/Dashboard.jsx';
+import Months from './pages/Months.jsx';
 
 const TEAM = ['supervisor', 'hr', 'admin', 'management'], DECIDE = ['supervisor', 'hr', 'admin', 'management'], HR = ['hr', 'admin'];
 const NAV = [
@@ -27,6 +28,7 @@ const NAV = [
     { to: '/exceptions', label: 'Exceptions', icon: 'alert', roles: HR, count: 'exceptions' },
     { to: '/employees', label: 'Employees', icon: 'id', roles: HR, count: 'people' },
     { to: '/reports', label: 'Reports', icon: 'chart', roles: TEAM },
+    { to: '/months', label: 'Month close', icon: 'lock', roles: ['hr', 'admin', 'management'] },
     { to: '/settings', label: 'Settings', icon: 'sliders', roles: HR }] },
 ];
 const ROLE = { employee: 'Employee', supervisor: 'Supervisor', hr: 'HR officer', admin: 'Administrator', management: 'Management' };
@@ -49,7 +51,7 @@ function Login({ onDone }) {
   const { t } = usePrefs();
   const [f, setF] = useState({ username: '', password: '' });
   const act = useAction();
-  const submit = e => { e.preventDefault(); act.run(async () => { const r = await api('/auth/login', { method: 'POST', body: f }); store.set('token', r.token); onDone(); }); };
+  const submit = e => { e.preventDefault(); act.run(async () => { await api('/auth/login', { method: 'POST', body: f }); store.set('signedIn', '1'); onDone(); }); };
   return (
     <main className="login">
       <div className="pitch">
@@ -108,7 +110,7 @@ export default function App() {
   const [password, setPassword] = useState(false);
   const [counts, setCounts] = useState({});
   const location = useLocation();
-  const load = () => getToken() ? api('/me').then(setUser).catch(() => setUser(null)).finally(() => setReady(true)) : (setUser(null), setReady(true));
+  const load = () => api('/me').then(u => { store.set('signedIn', '1'); setUser(u); }).catch(() => setUser(null)).finally(() => setReady(true));
   useEffect(() => { load(); }, []);
   const loadCounts = () => api('/counts').then(setCounts).catch(() => {});
   useEffect(() => { if (user && !user.must_change_password) loadCounts(); setMenu(false); setMeOpen(false); }, [user, location.pathname]);
@@ -122,7 +124,7 @@ export default function App() {
   const tracked = user.track_attendance !== false;
   const groups = NAV.map(g => ({ ...g, items: g.items.filter(n => (!n.roles || n.roles.includes(user.role)) && !n.notRoles?.includes(user.role) && (!n.personal || tracked)) })).filter(g => g.items.length);
   const can = path => groups.some(g => g.items.some(n => n.to === path));
-  const logout = () => { store.set('token', null); setUser(null); };
+  const logout = () => { store.set('signedIn', null); api('/auth/logout', { method: 'POST' }).catch(() => {}).finally(() => setUser(null)); };
   const waiting = (counts.notifications || 0) + (counts.approvals || 0);
   return (
     <div className="shell">
@@ -165,11 +167,12 @@ export default function App() {
           {tracked && <Route path="/attendance" element={<MyAttendance />} />}
           {tracked && <Route path="/leave" element={<MyLeave />} />}
           {can('/team') && <Route path="/team" element={<TeamToday />} />}
-          {can('/approvals') && <Route path="/approvals" element={<Approvals />} />}
+          {can('/approvals') && <Route path="/approvals" element={<Approvals user={user} onDone={loadCounts} />} />}
           {can('/exceptions') && <Route path="/exceptions" element={<Exceptions />} />}
           {can('/employees') && <Route path="/employees" element={<Employees user={user} />} />}
           {can('/leave-calendar') && <Route path="/leave-calendar" element={<LeaveCalendar />} />}
           {can('/reports') && <Route path="/reports" element={<Reports />} />}
+          {can('/months') && <Route path="/months" element={<Months user={user} />} />}
           {can('/settings') && <Route path="/settings" element={<Settings />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

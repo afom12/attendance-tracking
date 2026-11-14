@@ -4,18 +4,21 @@ export const store = {
   get(k, d = '') { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* storage unavailable */ } },
 };
-export const getToken = () => store.get('token');
+// The session lives in a cookie that scripts cannot read, so nothing secret is kept here.
+// "signedIn" only remembers that a session was open, to show the login screen when it ends.
+store.set('token', null);   // left by earlier versions
 
 export async function api(path, { method = 'GET', body } = {}) {
   const res = await fetch('/api' + path, {
-    method, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + getToken() },
+    method, headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401 && getToken()) { store.set('token', null); window.location.reload(); }
+  if (res.status === 401 && path !== '/auth/login' && store.get('signedIn')) { store.set('signedIn', null); window.location.reload(); }
   const json = (res.headers.get('content-type') || '').includes('application/json');
   const data = json ? await res.json().catch(() => ({})) : {};
   if (!res.ok) throw new Error(data.error || (res.status === 404
     ? 'The server does not know this request. If the system was just updated, restart the server.'
+    : res.status === 429 ? 'Too many requests. Wait a few minutes and try again.'
     : res.status >= 500 || res.status === 0 ? 'The server could not be reached. Check that it is running.' : `Request failed (${res.status})`));
   // An HTML page instead of data means the request never reached the API (an old server or a wrong address).
   if (!json) throw new Error('The server answered with a web page instead of data. Restart the server so it has the latest version.');
@@ -123,6 +126,8 @@ export function Avatar({ name = '' }) {
 }
 // Line icons, drawn on a 24px grid. One stroke weight everywhere so the set reads as one family.
 const ICONS = {
+  lock: <><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></>,
+  file: <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></>,
   home: <><path d="M3 10.5 12 3l9 7.5" /><path d="M5 9.5V21h14V9.5" /><path d="M9.5 21v-6h5v6" /></>,
   clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
   sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>,

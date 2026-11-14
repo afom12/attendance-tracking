@@ -1,5 +1,8 @@
 import { useState } from 'react';
 import { api, useLoad, usePrefs, Page, Chip, Modal, Drawer, Field, ErrorNote, Empty, useAction, hours, todayISO, Icon } from '../lib.jsx';
+import { PermissionForm, MyPermissions, Documents } from './Hr.jsx';
+
+const OVERTIME = { pending: 'waiting for approval', rejected: 'not approved' };
 
 const FLAGS = { missing_out: 'No departure recorded', unscheduled: 'Not one of your working days', field: 'Recorded outside the office' };
 
@@ -41,7 +44,9 @@ export function MyAttendance() {
           {rows.map(r => (
             <li key={r.id}>
               <div className="grow"><strong>{fmtDate(r.date)}</strong>
-                <small>{r.check_in ? `${fmtTime(r.check_in)} to ${r.check_out ? fmtTime(r.check_out) : '?'}${r.worked_min ? `, ${hours(r.worked_min)} hours` : ''}` : ' '}{r.flag && <span className="warn"> {FLAGS[r.flag]}</span>}</small></div>
+                <small>{r.check_in ? `${fmtTime(r.check_in)} to ${r.check_out ? fmtTime(r.check_out) : '?'}${r.worked_min ? `, ${hours(r.worked_min)} hours` : ''}` : ' '}{r.flag && <span className="warn"> {FLAGS[r.flag]}</span>}
+                  {r.leave_part > 0 && ' · half a day of leave'}{r.excused_min > 0 && ` · ${r.excused_min} min with permission`}
+                  {r.overtime_min > 0 && <span className={r.overtime_status === 'approved' ? 'ok' : 'warn'}> · overtime {r.overtime_status === 'approved' ? `${r.overtime_ok_min} of ${r.overtime_min} min approved` : `${r.overtime_min} min, ${OVERTIME[r.overtime_status] || 'recorded'}`}</span>}</small></div>
               <div className="side"><Chip status={r.status} />{r.late_min > 0 && <span className="time">{r.late_min} min</span>}<button className="quiet" onClick={() => setFix(r.date)}>Correct</button></div>
             </li>))}
         </ul>
@@ -60,9 +65,11 @@ export function LeaveForm({ employeeId, onDone }) {
   const { t } = usePrefs();
   const [setup] = useLoad('/setup');
   const [who] = useLoad(employeeId ? null : '/approvers');
-  const [f, setF] = useState({ leave_type_id: '', start_date: '', end_date: '', reason: '' });
+  const [f, setF] = useState({ leave_type_id: '', start_date: '', end_date: '', reason: '', half: '' });
   const act = useAction();
-  const submit = e => { e.preventDefault(); act.run(async () => { await api('/leave/requests', { method: 'POST', body: { ...f, employee_id: employeeId } }); onDone(); }); };
+  const oneDay = f.start_date && f.start_date === f.end_date;
+  const kind = setup?.leave_types.find(x => x.id === +f.leave_type_id);
+  const submit = e => { e.preventDefault(); act.run(async () => { await api('/leave/requests', { method: 'POST', body: { ...f, half: oneDay ? f.half || null : null, employee_id: employeeId } }); onDone(); }); };
   return (
     <form onSubmit={submit} className="form">
       <Field label={t('Leave type')}>
@@ -75,8 +82,11 @@ export function LeaveForm({ employeeId, onDone }) {
         <Field label="First day off"><input type="date" value={f.start_date} onChange={e => setF({ ...f, start_date: e.target.value, end_date: f.end_date < e.target.value ? e.target.value : f.end_date })} required /></Field>
         <Field label="Last day off"><input type="date" min={f.start_date} value={f.end_date} onChange={e => setF({ ...f, end_date: e.target.value })} required /></Field>
       </div>
+      {oneDay && <Field label="How much of the day?"><select value={f.half} onChange={e => setF({ ...f, half: e.target.value })}>
+        <option value="">The whole day</option><option value="am">The morning only (half a day)</option><option value="pm">The afternoon only (half a day)</option></select></Field>}
       <Field label={t('Reason')}><input value={f.reason} onChange={e => setF({ ...f, reason: e.target.value })} /></Field>
       <small>Rest days and public holidays inside these dates are not counted.</small>
+      {kind?.requires_attachment && !employeeId && <p className="notice" style={{ margin: 0 }}>{kind.name} leave needs a document, such as a medical certificate. Send the request now and add the document to it afterwards; it can be approved once the document is there.</p>}
       {who && <p className={'route' + (who.names.length ? '' : ' none')}><Icon name="check" />{approverLine(who)}</p>}
       <ErrorNote>{act.error}</ErrorNote>
       <button className="primary" disabled={act.busy}>{employeeId ? 'Record this leave' : 'Send request'}</button>
@@ -101,11 +111,13 @@ export function MyLeave() {
   const [reqs, reloadReqs] = useLoad('/leave/requests');
   const [who] = useLoad('/approvers');
   const [asking, setAsking] = useState(false);
+  const [hoursOff, setHoursOff] = useState(false);
+  const [perms, reloadPerms] = useLoad('/permissions');
   const refresh = () => { reloadBal(); reloadReqs(); };
   const cancel = async id => { await api(`/leave/requests/${id}/cancel`, { method: 'POST' }).catch(() => {}); refresh(); };
   const annual = bal?.[0], others = bal?.slice(1).filter(b => b.entitled > 0) || [];
   return (
-    <Page title={t('My leave')} actions={<button className="primary" onClick={() => setAsking(true)}><Icon name="plus" />{t('Request leave')}</button>}>
+    <Page title={t('My leave')} actions={<><button onClick={() => setHoursOff(true)}><Icon name="clock" />A few hours off</button><button className="primary" onClick={() => setAsking(true)}><Icon name="plus" />{t('Request leave')}</button></>}>
       {annual && <div className="card leave-hero">
         <Ring value={annual.remaining} total={annual.entitled} label="days left" />
         <div>
@@ -125,12 +137,17 @@ export function MyLeave() {
       {reqs?.length ? (
         <ul className="list">
           {reqs.map(r => (
-            <li key={r.id}>
-              <div className="grow"><strong>{r.leave_type}, {r.days} {r.days === 1 ? 'day' : 'days'}</strong><small>{fmtDate(r.start_date)}{r.end_date !== r.start_date && ` to ${fmtDate(r.end_date)}`}{r.status === 'pending' && who?.names.length > 0 && ` · waiting for ${who.names.slice(0, 2).join(' or ')}`}{r.decided_by_name && ` · ${r.status} by ${r.decided_by_name}`}{r.decision_note && ` · "${r.decision_note}"`}</small></div>
+            <li key={r.id} className="wrap">
+              <div className="grow"><strong>{r.leave_type}, {r.half ? `half a day (${r.half === 'am' ? 'morning' : 'afternoon'})` : `${r.days} ${r.days === 1 ? 'day' : 'days'}`}</strong><small>{fmtDate(r.start_date)}{r.end_date !== r.start_date && ` to ${fmtDate(r.end_date)}`}{r.status === 'pending' && who?.names.length > 0 && ` · waiting for ${who.names.slice(0, 2).join(' or ')}`}{r.decided_by_name && ` · ${r.status} by ${r.decided_by_name}`}{r.decision_note && ` · "${r.decision_note}"`}</small></div>
               <div className="side"><Chip status={r.status} />{r.status === 'pending' && <button className="quiet" onClick={() => cancel(r.id)}>Withdraw</button>}</div>
+              {(r.requires_attachment || r.documents > 0) && ['pending', 'approved'].includes(r.status) && <div className="below">
+                {r.requires_attachment && !r.documents && r.status === 'pending' && <span className="tag warn">A document is needed before this can be approved</span>}
+                <Documents request={r} canAdd canRemove={r.status === 'pending'} onChange={reloadReqs} /></div>}
             </li>))}
         </ul>
       ) : reqs && <Empty>You have not asked for any leave yet.</Empty>}
+      <MyPermissions rows={perms} onChange={reloadPerms} />
+      {hoursOff && <Drawer title="A few hours off" subtitle={approverLine(who) || 'The person who decides is told as soon as you send it.'} onClose={() => setHoursOff(false)}><PermissionForm onDone={() => { setHoursOff(false); reloadPerms(); }} /></Drawer>}
       {asking && <Drawer title={t('Request leave')} subtitle={approverLine(who) || 'The person who decides is told as soon as you send it.'} onClose={() => setAsking(false)}><LeaveForm onDone={() => { setAsking(false); refresh(); }} /></Drawer>}
     </Page>
   );

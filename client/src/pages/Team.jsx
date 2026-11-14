@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api, useLoad, usePrefs, Page, Chip, Modal, Avatar, Field, ErrorNote, Empty, useAction, todayISO, STATUS, Stat, Tabs, Icon } from '../lib.jsx';
+import { Documents, PermissionApprovals, OvertimeApprovals, StandIn } from './Hr.jsx';
 
 const CELL = { present: ['check', 'good'], extra: ['plus', 'good'], late: ['clock', 'warn'], half_day: ['clock', 'warn'], absent: ['x', 'bad'],
   leave: ['plane', 'away'], holiday: ['sun', 'away'], not_in: ['hourglass', 'wait'] };
@@ -85,11 +86,12 @@ function DayView({ tabs }) {
 }
 
 // Approve with one click; rejecting asks for a short reason the employee will see.
-function Decision({ path, id, onDone }) {
+// `before` runs when Approve is pressed: it returns extra fields to send, or null to stop.
+function Decision({ path, id, onDone, before }) {
   const [rejecting, setRejecting] = useState(false);
   const [note, setNote] = useState('');
   const act = useAction();
-  const send = approve => act.run(async () => { await api(`${path}/${id}/decide`, { method: 'POST', body: { approve, note } }); onDone(); });
+  const send = approve => { const extra = approve && before ? before() : {}; if (extra) act.run(async () => { await api(`${path}/${id}/decide`, { method: 'POST', body: { approve, note, ...extra } }); onDone(); }); };
   if (rejecting) return (
     <form className="inline" onSubmit={e => { e.preventDefault(); send(false); }}>
       <input autoFocus placeholder="Reason for the employee" value={note} onChange={e => setNote(e.target.value)} required />
@@ -100,26 +102,41 @@ function Decision({ path, id, onDone }) {
   return <><button onClick={() => setRejecting(true)}>Reject</button><button className="primary" onClick={() => send(true)} disabled={act.busy}>Approve</button><ErrorNote>{act.error}</ErrorNote></>;
 }
 
-export function Approvals() {
+export function Approvals({ user, onDone }) {
   const { t, fmtDate } = usePrefs();
-  const [leave, reloadLeave] = useLoad('/leave/requests?scope=pending');
-  const [corr, reloadCorr] = useLoad('/corrections?scope=pending');
-  const nothing = leave && corr && !leave.length && !corr.length;
+  const [leave, loadLeave] = useLoad('/leave/requests?scope=pending');
+  const [corr, loadCorr] = useLoad('/corrections?scope=pending');
+  const [perms, loadPerms] = useLoad('/permissions?scope=pending');
+  const [over, loadOver] = useLoad('/overtime?scope=pending');
+  const [docs, setDocs] = useState(null);
+  const after = load => () => { load(); onDone?.(); };
+  const reloadLeave = after(loadLeave), reloadCorr = after(loadCorr);
+  const isHr = ['hr', 'admin'].includes(user?.role);
+  // Leave that needs a document and has none: HR may approve after seeing the paper, and says so.
+  const waive = r => () => {
+    if (!r.requires_attachment || r.documents > 0 || !isHr) return {};
+    const why = window.prompt(`${r.leave_type} leave needs a document and none is attached. If you have seen the paper yourself, write that here to approve.`);
+    return why?.trim() ? { document_waived: why.trim() } : null;
+  };
+  const nothing = leave && corr && perms && over && !leave.length && !corr.length && !perms.length && !over.length;
   return (
     <Page title={t('Approvals')} hint="Requests that are yours to decide. Nobody decides their own.">
       {nothing && <Empty>Nothing is waiting for you.</Empty>}
       {leave?.length > 0 && <>
         <h2 style={{ marginTop: 0 }}>Leave</h2>
         <ul className="list">{leave.map(r => (
-          <li key={r.id}><Avatar name={r.full_name} />
-            <div className="grow"><strong>{r.full_name} asks for {r.days} {r.days === 1 ? 'day' : 'days'} of {r.leave_type.toLowerCase()} leave</strong>
-              <small>{fmtDate(r.start_date)}{r.end_date !== r.start_date && ` to ${fmtDate(r.end_date)}`}{r.reason && `. ${r.reason}`}</small>
+          <li key={r.id} className="wrap"><Avatar name={r.full_name} />
+            <div className="grow"><strong>{r.full_name} asks for {r.half ? 'half a day' : `${r.days} ${r.days === 1 ? 'day' : 'days'}`} of {r.leave_type.toLowerCase()} leave</strong>
+              <small>{fmtDate(r.start_date)}{r.half ? `, the ${r.half === 'am' ? 'morning' : 'afternoon'} only` : ''}{r.end_date !== r.start_date && ` to ${fmtDate(r.end_date)}`}{r.reason && `. ${r.reason}`}</small>
               <span className="tags">
                 {r.balance && <span className={'tag ' + (r.balance.left_after < 0 ? 'bad' : 'good')}>{r.balance.left_after < 0 ? 'Not enough balance' : `${r.balance.left_after} of ${r.balance.entitled} days left after this`}</span>}
                 {r.also_away?.length > 0 && <span className="tag warn" title={r.also_away.join(', ')}>Also away then: {r.also_away.slice(0, 2).join(', ')}{r.also_away.length > 2 && ` +${r.also_away.length - 2}`}</span>}
                 {r.waiting_days >= 2 && <span className="tag warn">Waiting {r.waiting_days} days</span>}
+                {r.documents > 0 && <button className={'tag good as-button'} onClick={() => setDocs(docs === r.id ? null : r.id)} aria-expanded={docs === r.id}>{r.documents} document{r.documents === 1 ? '' : 's'} attached</button>}
+                {r.requires_attachment && !r.documents && <span className="tag bad">Document not attached yet</span>}
               </span></div>
-            <div className="side"><Decision path="/leave/requests" id={r.id} onDone={reloadLeave} /></div>
+            <div className="side"><Decision path="/leave/requests" id={r.id} onDone={reloadLeave} before={waive(r)} /></div>
+            {docs === r.id && <div className="below"><Documents request={r} /></div>}
           </li>))}</ul>
       </>}
       {corr?.length > 0 && <>
@@ -131,6 +148,9 @@ export function Approvals() {
             <div className="side"><Decision path="/corrections" id={c.id} onDone={reloadCorr} /></div>
           </li>))}</ul>
       </>}
+      <PermissionApprovals rows={perms} Decision={Decision} onDone={after(loadPerms)} />
+      <OvertimeApprovals rows={over} onDone={after(loadOver)} />
+      {user && <StandIn user={user} />}
     </Page>
   );
 }
@@ -171,16 +191,35 @@ export function Exceptions() {
   const [unknown] = useLoad('/punches/unknown');
   const [employees] = useLoad('/employees');
   const [fix, setFix] = useState(null);
+  const [chosen, setChosen] = useState([]);
+  const [outcome, setOutcome] = useState(null);
   const act = useAction();
   const accept = r => act.run(async () => { await api(`/attendance/${r.id}/accept`, { method: 'POST', body: {} }); reload(); });
+  const toggle = id => setChosen(chosen.includes(id) ? chosen.filter(x => x !== id) : [...chosen, id]);
+  const picked = rows?.filter(r => chosen.includes(r.id)) || [];
+  // One step for many days. Each day succeeds or fails by itself; the ones that could not change stay chosen.
+  const bulk = action => act.run(async () => {
+    const res = await api('/attendance/exceptions/bulk', { method: 'POST', body: { ids: picked.map(r => r.id), action } });
+    const failed = res.results.filter(x => !x.ok);
+    setOutcome({ done: res.done, failed: failed.map(x => ({ ...x, row: rows.find(r => r.id === x.id) })) });
+    setChosen(failed.map(x => x.id)); reload();
+  });
   return (
     <Page title={t('Exceptions')} hint="Only the days that need your decision. Every other day was recorded automatically."
       actions={<button onClick={() => setFix({})}>Add a day by hand</button>}>
       <ErrorNote>{error || act.error}</ErrorNote>
+      {rows?.length > 1 && <div className="bulk-bar">
+        <label className="check"><input type="checkbox" checked={picked.length === rows.length} onChange={e => setChosen(e.target.checked ? rows.map(r => r.id) : [])} /> {picked.length ? `${picked.length} chosen` : 'Choose all'}</label>
+        {picked.length > 0 && <>
+          <button onClick={() => bulk('accept')} disabled={act.busy}>Accept as they are</button>
+          <button onClick={() => bulk('scheduled_out')} disabled={act.busy} title="For days with no departure recorded: record the end of the working day as the time they left">Left at the end of the day</button>
+        </>}
+      </div>}
+      {outcome && <p className={outcome.failed.length ? 'notice' : 'ok'} role="status">{outcome.done} day{outcome.done === 1 ? '' : 's'} settled.{outcome.failed.length > 0 && ` ${outcome.failed.length} could not be changed this way and are still chosen: ${outcome.failed.slice(0, 3).map(x => `${x.row?.full_name || 'a day'} (${x.error})`).join('; ')}${outcome.failed.length > 3 ? '…' : ''}`}</p>}
       {rows?.length ? (
         <ul className="list">
           {rows.map(r => (
-            <li key={r.id}><Avatar name={r.full_name} />
+            <li key={r.id}>{rows.length > 1 && <input type="checkbox" checked={chosen.includes(r.id)} onChange={() => toggle(r.id)} aria-label={`Choose ${r.full_name}, ${r.date}`} />}<Avatar name={r.full_name} />
               <div className="grow"><strong>{r.full_name} {PROBLEM[r.flag] || r.flag}</strong>
                 <small>{fmtDate(r.date)}, {fmtTime(r.check_in)}{r.check_out ? ` to ${fmtTime(r.check_out)}` : ''}</small></div>
               <div className="side">{r.flag !== 'missing_out' && <button onClick={() => accept(r)}>Accept as it is</button>}<button className="primary" onClick={() => setFix(r)}>Fix</button></div>

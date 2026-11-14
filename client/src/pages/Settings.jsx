@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, useLoad, usePrefs, Page, Drawer, Field, ErrorNote, Empty, useAction, todayISO } from '../lib.jsx';
 import { DaysEditor, toDays, fromDays } from './Employees.jsx';
+import { EthiopianHolidays } from './Hr.jsx';
 
 const RULES = [
   ['grace_min', 'Grace period (minutes after start before a check-in is late)'],
@@ -14,6 +15,10 @@ const RULES = [
   ['absence_alert_days', 'Alert HR and the supervisor after this many working days absent in a row (0 = never)'],
   ['approval_reminder_days', 'Chase a request that has waited this many days for a decision (0 = never)'],
   ['carry_over_max_days', 'Unused annual leave days that move into the next year (0 = none)'],
+  ['permission_max_hours', 'The longest permission for a few hours off, in hours (0 = no limit)'],
+  ['device_alert_min', 'Tell HR when a fingerprint reader has been silent for this many minutes (0 = never)'],
+  ['device_clock_tolerance_min', 'Refuse a punch dated more than this many minutes in the future (the reader clock is wrong)'],
+  ['device_max_age_days', 'Refuse a punch from a reader that is older than this many days (0 = no limit; the file import has no limit)'],
 ];
 
 function Rules() {
@@ -27,6 +32,7 @@ function Rules() {
   return (
     <form onSubmit={save} className="form narrow">
       {RULES.map(([k, label]) => <Field key={k} label={label}><input type="number" min="0" value={f[k]} onChange={e => { setSaved(false); setF({ ...f, [k]: e.target.value }); }} required /></Field>)}
+      <label className="check"><input type="checkbox" checked={f.overtime_needs_approval === 'true'} onChange={e => { setSaved(false); setF({ ...f, overtime_needs_approval: String(e.target.checked) }); }} /> Overtime counts for pay only after it is approved</label>
       <label className="check"><input type="checkbox" checked={f.annual_extra_day_every_2_years === 'true'} onChange={e => { setSaved(false); setF({ ...f, annual_extra_day_every_2_years: String(e.target.checked) }); }} /> Add 1 annual leave day for every 2 further years of service</label>
       <label className="check"><input type="checkbox" checked={f.annual_leave_during_probation === 'true'} onChange={e => { setSaved(false); setF({ ...f, annual_leave_during_probation: String(e.target.checked) }); }} /> People on probation may ask for annual leave</label>
       <label className="check"><input type="checkbox" checked={f.annual_prorate_first_year === 'true'} onChange={e => { setSaved(false); setF({ ...f, annual_prorate_first_year: String(e.target.checked) }); }} /> In the year someone starts, give annual leave only for the months worked</label>
@@ -148,7 +154,8 @@ function Holidays({ setup, reload }) {
   const list = setup.holidays.filter(h => h.date >= year);
   return (
     <div className="form narrow">
-      <p className="hint">Public holidays and company days off. Nobody is marked absent on these days. Enter each year's dates, because several Ethiopian holidays move.</p>
+      <p className="hint">Public holidays and company days off. Nobody is marked absent on these days.</p>
+      <EthiopianHolidays onDone={reload} />
       {list.length ? <table><tbody>{list.map(h => <tr key={h.id}><td>{fmtDate(h.date)}</td><td>{h.name}</td>
         <td className="num"><button className="link" onClick={async () => { await api(`/holidays/${h.id}`, { method: 'DELETE' }); reload(); }}>Remove</button></td></tr>)}</tbody></table> : <Empty>No holidays entered yet.</Empty>}
       <form className="inline" onSubmit={add}>
@@ -185,32 +192,82 @@ function LeaveTypes({ setup, reload }) {
   );
 }
 
-function Devices({ setup }) {
+// Reader health: is each reader connected, when did it last speak, and what went wrong if anything.
+const STATE_TAG = { online: 'good', idle: '', offline: 'bad', never: 'warn' };
+const KIND = { hikvision: 'Hikvision', zkteco: 'ZKTeco', api: 'Other system' };
+function ago(ts) {
+  if (!ts) return 'never';
+  const m = Math.max(0, Math.round((Date.now() - new Date(ts)) / 60000));
+  return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 2880 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago';
+}
+function ReaderLog({ id }) {
   const { fmtStamp } = usePrefs();
+  const [rows] = useLoad('/devices/' + id + '/log');
+  if (!rows) return null;
+  if (!rows.length) return <p className="hint">Nothing recorded yet.</p>;
+  return <ul className="reader-log">{rows.map(l => <li key={l.id} className={'lv-' + l.level}>
+    <span className="time">{fmtStamp(l.at)}</span><span>{l.message}{l.detail?.fingerprint_id && <small> Fingerprint ID {l.detail.fingerprint_id}, dated {fmtStamp(l.detail.time)}.</small>}</span></li>)}</ul>;
+}
+function Reader({ d, onRemove }) {
+  const { fmtStamp } = usePrefs();
+  const [open, setOpen] = useState('');
+  const fresh = d.last_error_at && Date.now() - new Date(d.last_error_at) < 864e5;
+  const url = d.kind === 'zkteco' ? null : '/hik/' + d.api_key;
+  return (
+    <li className="reader">
+      <header>
+        <span className={'pulse ' + (d.state === 'online' ? 'on' : d.state === 'offline' ? 'off' : 'wait')} />
+        <div className="grow"><strong>{d.name}</strong><small>{[KIND[d.kind] || 'Not connected yet', 'serial ' + d.serial_no, d.branch].filter(Boolean).join(' · ')}</small></div>
+        <span className={'tag ' + STATE_TAG[d.state]}>{d.state_text}</span>
+      </header>
+      <dl className="facts">
+        <div><dt>Last heard from</dt><dd title={d.last_sync_at ? fmtStamp(d.last_sync_at) : ''}>{ago(d.last_sync_at)}</dd></div>
+        <div><dt>Last punch received</dt><dd title={d.last_punch_at ? fmtStamp(d.last_punch_at) : ''}>{ago(d.last_punch_at)}</dd></div>
+        <div><dt>Punches today</dt><dd>{d.punches_today}</dd></div>
+        <div><dt>Last 7 days</dt><dd>{d.punches_week}</dd></div>
+      </dl>
+      {d.state === 'offline' && <p className="error" role="alert">This reader is not sending anything. Check its power and its network. Staff can check in by phone until it is back; afterwards, import the reader&apos;s own record file for the missing time.</p>}
+      {d.state === 'never' && <p className="hint">Waiting for the first message. On a Hikvision reader, enter the address below under Configuration &gt; Network &gt; Advanced &gt; HTTP Listening, then touch the reader once.</p>}
+      {d.state !== 'offline' && fresh && <p className="error" role="alert">{d.last_error} <small>({ago(d.last_error_at)}{d.errors_day > 1 ? ', ' + d.errors_day + ' problems in the last day' : ''})</small></p>}
+      {d.unknown_ids > 0 && <p className="hint"><span className="warn">{d.unknown_ids} fingerprint ID{d.unknown_ids === 1 ? '' : 's'} on this reader belong to nobody.</span> Open Employees and give each ID to the right person; their punches then count.</p>}
+      {url && <p className="addr"><small>HTTP Listening URL</small><code>{url}</code></p>}
+      <div className="reader-actions">
+        <button className="link" aria-expanded={open === 'log'} onClick={() => setOpen(open === 'log' ? '' : 'log')}>{open === 'log' ? 'Hide' : 'Show'} what happened</button>
+        {d.last_payload && <button className="link" aria-expanded={open === 'msg'} onClick={() => setOpen(open === 'msg' ? '' : 'msg')}>{open === 'msg' ? 'Hide' : 'Show'} last message</button>}
+        <button className="link danger" onClick={onRemove}>Remove</button>
+      </div>
+      {open === 'log' && <ReaderLog id={d.id} />}
+      {open === 'msg' && <><p className="hint">Exactly what the reader last sent (pictures left out). Useful when a reader is connected but its punches do not appear.</p><pre className="payload">{d.last_payload}</pre></>}
+    </li>
+  );
+}
+function Devices({ setup }) {
   const [rows, reload] = useLoad('/devices');
   const [f, setF] = useState({ name: '', serial_no: '' });
   const [csv, setCsv] = useState('');
   const [result, setResult] = useState(null);
   const act = useAction(), imp = useAction();
+  // Reader health changes by itself, so the screen keeps itself current.
+  useEffect(() => { const id = setInterval(reload, 30000); return () => clearInterval(id); }, [reload]);
   const add = e => { e.preventDefault(); act.run(async () => { await api('/devices', { method: 'POST', body: { ...f, branch_id: setup.branches[0]?.id } }); setF({ name: '', serial_no: '' }); reload(); }); };
-  const stale = d => !d.last_sync_at || Date.now() - new Date(d.last_sync_at) > 30 * 60000;
+  const remove = d => async () => { if (window.confirm('Remove ' + d.name + '? Its past punches are kept.')) { await api('/devices/' + d.id, { method: 'DELETE' }); reload(); } };
+  const down = rows?.filter(d => d.state === 'offline').length || 0;
   return (
     <div className="form">
-      <p className="hint">Register each fingerprint device, then connect it. <strong>Hikvision:</strong> open the device's web page, go to Configuration &gt; Network &gt; HTTP Listening, and enter this system's address with the URL shown in the device's row below. <strong>ZKTeco:</strong> set the cloud (ADMS) server address to this system. If the device cannot push, use the file import further down.</p>
-      {rows?.length ? <table><thead><tr><th>Device</th><th>Serial number</th><th>Last contact</th><th>HTTP Listening URL (Hikvision)</th><th></th></tr></thead>
-        <tbody>{rows.map(d => <tr key={d.id}><td>{d.name}</td><td>{d.serial_no}</td><td>{d.last_sync_at ? fmtStamp(d.last_sync_at) : 'Never'}{stale(d) && <small className="warn"> not connected</small>}</td><td><code>/hik/{d.api_key}</code></td>
-          <td className="num"><button className="link" onClick={async () => { if (window.confirm(`Remove ${d.name}? Its past punches are kept.`)) { await api(`/devices/${d.id}`, { method: 'DELETE' }); reload(); } }}>Remove</button></td></tr>)}</tbody></table> : rows && <Empty>No devices registered yet.</Empty>}
+      <p className="hint">Each reader sends its punches here as they happen. <strong>Hikvision:</strong> open the reader&apos;s web page, go to Configuration &gt; Network &gt; Advanced &gt; HTTP Listening, and enter this system&apos;s address with the URL shown on the reader&apos;s card. <strong>ZKTeco:</strong> set the cloud (ADMS) server address to this system. If a reader cannot send, use the file import further down.</p>
+      {rows?.length > 0 && (down > 0 || rows.some(d => d.state !== 'never')) && <p className={down ? 'error' : 'ok'} role="status">{down ? down + ' of ' + rows.length + ' reader' + (rows.length === 1 ? '' : 's') + (down === 1 ? ' is' : ' are') + ' not connected.' : 'Every connected reader is working.'}</p>}
+      {rows?.length ? <ul className="readers">{rows.map(d => <Reader key={d.id} d={d} onRemove={remove(d)} />)}</ul> : rows && <Empty>No readers registered yet.</Empty>}
       <form className="inline" onSubmit={add}>
         <input placeholder="Name, for example Front door" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} required />
-        <input placeholder="Serial number" value={f.serial_no} onChange={e => setF({ ...f, serial_no: e.target.value })} required /><button className="primary" disabled={act.busy}>Add device</button>
+        <input placeholder="Serial number" value={f.serial_no} onChange={e => setF({ ...f, serial_no: e.target.value })} required /><button className="primary" disabled={act.busy}>Add reader</button>
       </form>
       <ErrorNote>{act.error}</ErrorNote>
       <h2>Import punches from a file</h2>
-      <p className="hint">If the device cannot send punches itself, export its log and paste it here. One punch per line: fingerprint ID, then date and time, for example <code>101,2026-11-12 08:44:00</code>. Importing the same lines twice is safe.</p>
+      <p className="hint">If a reader cannot send punches itself, or it was not connected for a while, export its record and paste it here. One punch per line: fingerprint ID, then date and time, for example <code>101,2026-11-12 08:44:00</code>. Importing the same lines twice is safe.</p>
       <textarea rows="5" value={csv} onChange={e => setCsv(e.target.value)} placeholder="101,2026-11-12 08:44:00" aria-label="Punch lines" />
       <ErrorNote>{imp.error}</ErrorNote>
-      <div className="row-end">{result && <span className="ok">{result.saved} new punches saved{result.unknown ? `, ${result.unknown} from unknown fingerprint IDs` : ''}</span>}
-        <button disabled={imp.busy || !csv.trim()} onClick={() => imp.run(async () => { setResult(await api('/punches/import', { method: 'POST', body: { csv } })); setCsv(''); })}>Import</button></div>
+      <div className="row-end">{result && <span className="ok">{result.saved} new punches saved{result.unknown ? ', ' + result.unknown + ' from unknown fingerprint IDs' : ''}</span>}
+        <button disabled={imp.busy || !csv.trim()} onClick={() => imp.run(async () => { setResult(await api('/punches/import', { method: 'POST', body: { csv } })); setCsv(''); reload(); })}>Import</button></div>
     </div>
   );
 }
@@ -227,6 +284,38 @@ function Audit() {
   ) : rows && <Empty>No changes recorded yet.</Empty>;
 }
 
+// Is the data safe? When the last backup was made, when one was last restored as a test, and what went wrong if anything.
+function Backups() {
+  const { fmtStamp } = usePrefs();
+  const [b, reload] = useLoad('/system/backup');
+  const [me] = useLoad('/me');
+  const make = useAction(), test = useAction();
+  const [done, setDone] = useState('');
+  if (!b) return null;
+  const kb = n => n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+  const ageDays = b.last_ok_at ? (Date.now() - new Date(b.last_ok_at)) / 864e5 : Infinity;
+  return (
+    <div className="form">
+      {!b.enabled
+        ? <p className="error" role="alert">Backups are not switched on. Whoever runs the server must set <code>BACKUP_DIR</code> to a folder for the backup files. Until then, a broken disk would lose every record.</p>
+        : <p className="hint">The server makes one backup every day and keeps them for {b.keep_days} days. Once a week the newest backup is restored into a spare database to prove it works. Copy the backup folder to another computer or a cloud drive as well: a backup on the same disk does not survive that disk.</p>}
+      <ul className="list">
+        <li><div className="grow"><strong>Last backup</strong><small>{b.last_ok_at ? fmtStamp(b.last_ok_at) : 'Never'}{b.latest ? ` · ${b.latest.name} · ${kb(b.latest.size)}` : ''}</small></div>
+          {b.enabled && (ageDays > 2 ? <small className="warn">{b.last_ok_at ? 'more than 2 days old' : 'none yet'}</small> : <span className="ok">up to date</span>)}</li>
+        <li><div className="grow"><strong>Last restore test</strong><small>{b.verified_at ? `${fmtStamp(b.verified_at)} · ${b.verified_file}` : 'Never'}</small></div>
+          {b.verified_at && !b.verify_error && <span className="ok">passed</span>}</li>
+        <li><div className="grow"><strong>Backups kept</strong><small>{b.count} file{b.count === 1 ? '' : 's'}</small></div></li>
+      </ul>
+      {b.last_error && <ErrorNote>The last backup failed: {b.last_error}</ErrorNote>}
+      {b.verify_error && <ErrorNote>The last restore test failed: {b.verify_error}</ErrorNote>}
+      <ErrorNote>{make.error || test.error}</ErrorNote>
+      {me?.role === 'admin' && b.enabled && <div className="row-end">{done && <span className="ok">{done}</span>}
+        <button disabled={make.busy || test.busy || !b.count} onClick={() => { setDone(''); test.run(async () => { const r = await api('/system/backup/verify', { method: 'POST' }); setDone(`Restore test passed: ${r.checked.rows} rows in ${r.checked.tables} tables match`); reload(); }).finally(reload); }}>{test.busy ? 'Testing…' : 'Test the newest backup'}</button>
+        <button className="primary" disabled={make.busy || test.busy} onClick={() => { setDone(''); make.run(async () => { await api('/system/backup', { method: 'POST' }); setDone('Backup made'); reload(); }).finally(reload); }}>{make.busy ? 'Backing up…' : 'Back up now'}</button></div>}
+    </div>
+  );
+}
+
 const SECTIONS = [
   ['Working hours', 'The normal working days and times, and recalculating past days', 'Schedule'],
   ['Attendance rules', 'Grace period, half days, overtime and corrections', 'Rules'],
@@ -234,13 +323,15 @@ const SECTIONS = [
   ['Departments', 'Departments and who supervises each one', 'Departments'],
   ['Holidays', 'Public holidays and company days off', 'Holidays'],
   ['Leave types', 'Kinds of leave and how many days each gives', 'Leave types'],
-  ['Fingerprint readers', 'Connect a reader or bring in its records from a file', 'Devices'],
+  ['Fingerprint readers', 'Whether each reader is connected, what went wrong, and bringing in records from a file', 'Devices'],
+  ['Backups', 'Whether the records are safely copied, and when that was last tested', 'Backups'],
   ['Change history', 'Who changed what, and when', 'Audit log'],
 ];
 
 export default function Settings() {
   const { t } = usePrefs();
-  const [tab, setTab] = useState('');
+  // A notification can open one section directly: /settings?tab=Backups
+  const [tab, setTab] = useState(() => new URLSearchParams(window.location.search).get('tab') || '');
   const [setup, reload] = useLoad('/setup');
   if (!setup) return null;
   const current = SECTIONS.find(x => x[2] === tab);
@@ -261,6 +352,7 @@ export default function Settings() {
       {tab === 'Holidays' && <Holidays setup={setup} reload={reload} />}
       {tab === 'Leave types' && <LeaveTypes setup={setup} reload={reload} />}
       {tab === 'Devices' && <Devices setup={setup} />}
+      {tab === 'Backups' && <Backups />}
       {tab === 'Audit log' && <Audit />}
     </Page>
   );

@@ -26,12 +26,12 @@ check('temporary password blocks the API until changed (FR-02)', r.status === 40
 r = await call('POST', '/api/auth/change-password', { current: 'ChangeMe123', next: 'ChangeMe123' });
 check('new password must differ from the old one', r.status === 400, r);
 r = await call('POST', '/api/auth/change-password', { current: 'ChangeMe123', next: 'Admin-Test-2026' });
+token = r.token || token;   // changing the password ends the old session and gives a new token
 check('own password chosen, API opens', r.ok && (await call('GET', '/api/setup')).status === 200, r);
 // Log in with a temporary password and choose an own one, as every new user must.
 const loginOwn = async (username, temp) => {
   const tk = (await call('POST', '/api/auth/login', { username, password: temp })).token;
-  await call('POST', '/api/auth/change-password', { current: temp, next: temp + '-own' }, tk);
-  return tk;
+  return (await call('POST', '/api/auth/change-password', { current: temp, next: temp + '-own' }, tk)).token;
 };
 
 const setup = await call('GET', '/api/setup');
@@ -160,7 +160,7 @@ if (corrOk) {
 r = await call('GET', `/api/reports/monthly?from=${addDays(today, -8)}&to=${today}`);
 const row = r.rows.find(x => x.employee_no === 'E001');
 check('report totals per employee', row.days_worked >= 4 && row.absent_days >= 1, row);
-let x = await fetch(`${B}/api/reports/monthly.xlsx?from=${addDays(today, -8)}&to=${today}&token=${token}`);
+let x = await fetch(`${B}/api/reports/monthly.xlsx?from=${addDays(today, -8)}&to=${today}`, { headers: { authorization: 'Bearer ' + token } });
 check('Excel export downloads', x.status === 200 && (await x.arrayBuffer()).byteLength > 3000, x.status);
 x = await fetch(`${B}/iclock/cdata?SN=SN123&table=ATTLOG&Stamp=1`, { method: 'POST', body: `103\t${mon} 08:44:10\t0\t1\t0\t0\n103\t${mon} 17:31:00\t1\t1\t0\t0\n` });
 check('ZK push protocol accepted', (await x.text()) === 'OK: 2', x.status);
@@ -208,7 +208,7 @@ check('employee cannot read another person’s leave history', r.status === 403,
 r = await call('GET', '/api/reports/leave');
 const lr = r.rows?.find(x => x.employee_no === 'E001');
 check('leave report: taken and left per person', lr && lr.leave[annual.id].used === 6 && lr.leave[annual.id].remaining === 10, lr);
-x = await fetch(`${B}/api/reports/leave.xlsx?token=${token}`);
+x = await fetch(`${B}/api/reports/leave.xlsx`, { headers: { authorization: 'Bearer ' + token } });
 check('leave Excel downloads', x.status === 200 && (await x.arrayBuffer()).byteLength > 3000, x.status);
 
 // System account, approval chain, leave rules

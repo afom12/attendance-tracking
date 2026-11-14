@@ -2,6 +2,7 @@
 import { q } from './db.js';
 import { today, addDays, daysBetween, notify } from './util.js';
 import { approversOf } from './approvals.js';
+import { deviceAlerts } from './devices.js';
 
 // Working days absent in a row, up to now, with no leave (holidays and days off do not break the run).
 // `e` is the employees alias in the surrounding query.
@@ -82,4 +83,5 @@ export async function runAlerts(s) {
   await probationAlerts(s);
   await absenceAlerts(s);
   await waitingAlerts(s);
+  await deviceAlerts(s);
 }

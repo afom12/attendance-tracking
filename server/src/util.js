@@ -1,5 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { q, q1 } from './db.js';
+import { config } from './config.js';
+import { COOKIE, readCookie, sameOrigin } from './security.js';
 
 // All business dates and times are East Africa Time (UTC+3, no daylight saving).
 const TZ_MIN = 180;
@@ -12,7 +14,8 @@ export const today = () => local(new Date()).date;
 export const weekdayOf = date => new Date(date + 'T00:00:00Z').getUTCDay();
 export const addDays = (date, n) => new Date(Date.parse(date + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 export const hhmmToMin = s => { const m = /^(\d{1,2}):(\d{2})$/.exec(s || ''); return m ? +m[1] * 60 + +m[2] : null; };
-export const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '') && !isNaN(Date.parse(s));
+// A real calendar day: 2026-02-30 is refused (JavaScript alone would quietly turn it into 2 March).
+export const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s)) && new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) === s;
 // "YYYY-MM-DD HH:MM[:SS]" written in local (EAT) time -> Date
 export const parseLocal = s => {
   const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/.exec((s || '').trim());
@@ -20,27 +23,38 @@ export const parseLocal = s => {
   return new Date(toUTC(m[1], +m[2] * 60 + +m[3]).getTime() + (+(m[4] || 0)) * 1000);
 };
 
-export const SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
-export const sign = u => jwt.sign({ id: u.id }, SECRET, { expiresIn: '12h' });
+export const SECRET = config.jwtSecret;
+// `v` is the person's session number: it goes up when their password changes, which ends every older session.
+export const sign = u => jwt.sign({ id: u.id, v: u.token_version || 0 }, SECRET, { algorithm: 'HS256', expiresIn: `${config.sessionHours}h` });
 
 export class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 export const fail = (status, message) => { throw new HttpError(status, message); };
 export const wrap = fn => (req, res, next) => fn(req, res, next).catch(next);
 
 export const auth = wrap(async (req, res, next) => {
-  const token = (req.headers.authorization || '').replace(/^Bearer /, '') || req.query.token;
-  let id;
-  try { id = jwt.verify(token, SECRET).id; } catch { fail(401, 'Please log in'); }
-  const u = await q1('SELECT id, employee_no, full_name, role, department_id, shift_id, active, must_change_password, track_attendance FROM employees WHERE id=$1', [id]);
+  // Programs send the token in the Authorization header; the browser sends it in its HttpOnly cookie.
+  // A token in the address (?token=) is no longer accepted: addresses end up in logs and history.
+  const bearer = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1];
+  const token = bearer && bearer !== 'null' && bearer !== 'undefined' ? bearer : readCookie(req, COOKIE);
+  if (token !== bearer && !['GET', 'HEAD'].includes(req.method) && !sameOrigin(req)) fail(403, 'This request did not come from the attendance system');
+  let payload;
+  try { payload = jwt.verify(token, SECRET, { algorithms: ['HS256'] }); } catch { fail(401, 'Please log in'); }
+  const u = await q1('SELECT id, employee_no, full_name, role, department_id, shift_id, active, must_change_password, track_attendance, token_version FROM employees WHERE id=$1', [payload.id]);
   if (!u || !u.active) fail(401, 'Account is not active');
+  if ((payload.v || 0) !== u.token_version) fail(401, 'Please log in again');
+  delete u.token_version;
   // FR-02: with a temporary password, the only thing a user may do is choose their own.
   if (u.must_change_password && !['/me', '/auth/change-password'].includes(req.path))
     fail(403, 'Choose your own password first');
   req.user = u;
   next();
 });
-export const allow = (...roles) => (req, res, next) =>
-  roles.includes(req.user.role) ? next() : next(new HttpError(403, 'You do not have permission for this'));
+export const allow = (...roles) => (req, res, next) => {
+  if (roles.includes(req.user.role)) return next();
+  // The screens never offer what a role may not do, so a refusal here is worth a line in the audit log.
+  audit(req.user, 'denied', 'api', null, null, { method: req.method, path: req.baseUrl + req.path, ip: req.ip }).catch(() => {});
+  next(new HttpError(403, 'You do not have permission for this'));
+};
 export const isHr = u => u.role === 'hr' || u.role === 'admin';
 
 // Departments a user may see: all for HR/admin/management, own supervised ones for supervisors.

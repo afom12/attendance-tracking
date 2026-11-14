@@ -85,3 +85,67 @@ CREATE UNIQUE INDEX IF NOT EXISTS notifications_key ON notifications (employee_i
 -- Accounts that are not people at work (the built-in administrator, an owner who does not punch):
 -- no absences, no leave balance, not counted in headcount or reports.
 ALTER TABLE employees ADD COLUMN IF NOT EXISTS track_attendance boolean NOT NULL DEFAULT true;
+
+-- Sessions: the number goes up when a password changes, which ends every older session of that person.
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS token_version int NOT NULL DEFAULT 0;
+-- The audit log is written once and never changed: no update and no delete, even by the application itself.
+CREATE OR REPLACE FUNCTION audit_log_keep() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN RAISE EXCEPTION 'The audit log cannot be changed or deleted'; END $fn$;
+CREATE OR REPLACE TRIGGER audit_log_keep BEFORE UPDATE OR DELETE ON audit_log
+  FOR EACH ROW EXECUTE FUNCTION audit_log_keep();
+
+-- Reader health (FR-49). kind: hikvision | zkteco | api, learned from the address the reader calls.
+-- status: never | online | offline, as last decided by the monitor (the screens work the live state out again).
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS kind text;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_punch_at timestamptz;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_heartbeat_at timestamptz;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'never';
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS offline_since timestamptz;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_ip text;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_payload text;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_error text;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_error_at timestamptz;
+UPDATE devices SET status = 'online' WHERE status = 'never' AND last_sync_at IS NOT NULL;
+-- What happened on each reader: connections, refused punches, messages that were not understood. Kept 60 days.
+CREATE TABLE IF NOT EXISTS device_log (
+  id bigserial PRIMARY KEY, device_id int NOT NULL REFERENCES devices ON DELETE CASCADE,
+  at timestamptz NOT NULL DEFAULT now(), level text NOT NULL, code text NOT NULL, message text NOT NULL, detail jsonb);
+CREATE INDEX IF NOT EXISTS device_log_dev ON device_log (device_id, at DESC);
+
+-- ===== HR workflow =====
+-- Month close (FR-64): a closed month cannot change until an administrator reopens it. "payroll" holds
+-- the figures as they were at closing, so the payroll file never drifts from what HR checked.
+CREATE TABLE IF NOT EXISTS months (
+  month text PRIMARY KEY CHECK (month ~ '^\d{4}-(0[1-9]|1[0-2])$'), status text NOT NULL,   -- closed | open (reopened)
+  closed_by int REFERENCES employees, closed_at timestamptz, note text,
+  reopened_by int REFERENCES employees, reopened_at timestamptz, reopen_reason text, payroll jsonb);
+-- Half-day leave: one day, morning ('am') or afternoon ('pm'), counted as half a day.
+ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS half text CHECK (half IN ('am', 'pm'));
+-- Why HR approved a leave that needs a document without one in the system (for example: seen on paper).
+ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS document_waived text;
+-- leave_part: the share of the day that was leave (0.5 on a half-day leave). excused_min: minutes covered by a permission.
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS leave_part numeric NOT NULL DEFAULT 0;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS excused_min int NOT NULL DEFAULT 0;
+-- Overtime counts for pay only once it is approved (FR-51). overtime_ok_min is the approved part.
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS overtime_status text;      -- pending | approved | rejected
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS overtime_ok_min int NOT NULL DEFAULT 0;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS overtime_by int REFERENCES employees;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS overtime_note text;
+UPDATE attendance SET overtime_status = 'pending' WHERE overtime_min > 0 AND overtime_status IS NULL;
+-- Permission for a few hours inside a working day.
+CREATE TABLE IF NOT EXISTS permissions (
+  id serial PRIMARY KEY, employee_id int NOT NULL REFERENCES employees, date date NOT NULL,
+  from_min int NOT NULL, to_min int NOT NULL, reason text NOT NULL, status text NOT NULL DEFAULT 'pending',
+  decided_by int REFERENCES employees, decided_at timestamptz, decision_note text,
+  created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS permissions_emp ON permissions (employee_id, date);
+-- Documents for leave (medical certificate and the like). Kept in the database so backups include them.
+CREATE TABLE IF NOT EXISTS leave_attachments (
+  id serial PRIMARY KEY, leave_request_id int NOT NULL REFERENCES leave_requests ON DELETE CASCADE,
+  name text NOT NULL, mime text NOT NULL, size int NOT NULL, data bytea NOT NULL,
+  uploaded_by int REFERENCES employees, created_at timestamptz NOT NULL DEFAULT now());
+-- While an approver is away, someone else decides in their place.
+CREATE TABLE IF NOT EXISTS delegations (
+  id serial PRIMARY KEY, from_id int NOT NULL REFERENCES employees, to_id int NOT NULL REFERENCES employees,
+  start_date date NOT NULL, end_date date NOT NULL, reason text, created_by int REFERENCES employees,
+  created_at timestamptz NOT NULL DEFAULT now(), cancelled_at timestamptz);

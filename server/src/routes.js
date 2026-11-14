@@ -5,17 +5,29 @@ import ExcelJS from 'exceljs';
 import { q, q1, getSettings, DEFAULT_SETTINGS, BOOLEAN_SETTINGS } from './db.js';
 import { auth, allow, wrap, fail, sign, isHr, canSee, visibleDepartments, audit, notify,
          local, toUTC, today, addDays, addMonths, daysBetween, hhmmToMin, isDate, parseLocal } from './util.js';
-import { processDay, processRange, ingestPunches, computeRecord, scheduleFor, countLeaveDays, getBalance } from './engine.js';
+import { processDay, processRange, ingestPunches, computeRecord, scheduleFor, countLeaveDays, getBalance, dayContext, overtimeFields } from './engine.js';
+import { assertOpen } from './locks.js';
+import { isMonth, listMonths, monthDetail, closeMonth, reopenMonth, payrollWorkbook } from './months.js';
+import { ethiopianHolidays, ANNOUNCED } from './holidays.js';
 import { ABSENT_STREAK } from './alerts.js';
 import { approversOf, canDecide, NO_APPROVER } from './approvals.js';
+import { receive, receiveHik, contact, devicesHealth } from './devices.js';
+import { backupStatus, backupNow, verifyNow } from './backup.js';
+import { loginLimiter, passwordLimiter, refuseDevice, setSessionCookie, clearSessionCookie, cleanBody, idParam } from './security.js';
 
 export const api = express.Router();
 export const iclock = express.Router();
+api.use(cleanBody);
+api.param('id', idParam);
+api.param('fileId', idParam);
+api.param('month', (req, res, next, value) => isMonth(value) ? next() : next(Object.assign(new Error('That is not a month (use the form 2026-11)'), { status: 400 })));
+const minToText = m => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
 const HR = allow('hr', 'admin');
 const tempPassword = () => crypto.randomBytes(5).toString('base64url');
 const pickPassword = typed => {
   if (!typed) return tempPassword();
   if (String(typed).length < 6) fail(400, 'The password needs at least 6 characters');
+  if (String(typed).length > 200) fail(400, 'The password is too long');
   return String(typed);
 };
 const EMP_COLS = `e.id, e.employee_no, e.full_name, e.email, e.phone, e.role, e.department_id, e.shift_id,
@@ -27,18 +39,19 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 // ---------- Fingerprint devices (no user login; the device proves itself with its key or serial) ----------
 api.post('/devices/push', wrap(async (req, res) => {
-  const dev = await q1('SELECT * FROM devices WHERE api_key=$1', [req.headers['x-device-key'] || '']);
-  if (!dev) fail(401, 'Unknown device key');
-  const list = (req.body.punches || []).map(p => ({ fingerprint_id: p.fingerprint_id, at: parseLocal(p.time) }));
-  res.json(await ingestPunches(list, { deviceId: dev.id }));
+  const dev = await q1('SELECT * FROM devices WHERE api_key=$1', [String(req.headers['x-device-key'] || '')]);
+  if (!dev) return refuseDevice(req, res);
+  if (req.body.punches != null && !Array.isArray(req.body.punches)) fail(400, '"punches" must be a list');
+  const list = (req.body.punches || []).filter(p => p && typeof p === 'object').map(p => ({ fingerprint_id: p.fingerprint_id, at: parseLocal(p.time) }));
+  res.json(await receive(dev, req, 'api', list));
 }));
 
 // ZKTeco-style "push" (ADMS) protocol, used by many fingerprint terminals. Point the device's
 // cloud server address at this server; register its serial number under Settings > Devices first.
 const zkDevice = wrap(async (req, res, next) => {
-  req.device = await q1('SELECT * FROM devices WHERE serial_no=$1', [req.query.SN || '']);
-  if (!req.device) return res.status(401).type('text').send('UNKNOWN DEVICE');
-  await q('UPDATE devices SET last_sync_at = now() WHERE id=$1', [req.device.id]);
+  req.device = await q1('SELECT * FROM devices WHERE serial_no=$1', [String(req.query.SN || '')]);
+  if (!req.device) return refuseDevice(req, res);
+  await contact(req.device, req, { kind: 'zkteco' });
   next();
 });
 iclock.get('/cdata', zkDevice, (req, res) => res.type('text').send(
@@ -47,7 +60,7 @@ iclock.post('/cdata', zkDevice, wrap(async (req, res) => {
   if (req.query.table !== 'ATTLOG') return res.type('text').send('OK');
   const list = String(req.body || '').split(/\r?\n/).map(l => l.split('\t')).filter(c => c.length >= 2)
     .map(c => ({ fingerprint_id: c[0].trim(), at: parseLocal(c[1]) }));
-  const r = await ingestPunches(list, { deviceId: req.device.id });
+  const r = await receive(req.device, req, 'zkteco', list);
   res.type('text').send('OK: ' + r.received);
 }));
 iclock.get('/getrequest', zkDevice, (req, res) => res.type('text').send('OK'));
@@ -58,45 +71,69 @@ iclock.post('/devicecmd', zkDevice, (req, res) => res.type('text').send('OK'));
 export const hik = express.Router();
 hik.post('/:key', wrap(async (req, res) => {
   const dev = await q1('SELECT * FROM devices WHERE api_key=$1', [req.params.key]);
-  if (!dev) return res.status(401).type('text').send('UNKNOWN DEVICE');
-  const body = String(req.body || '');
-  const pick = name => (new RegExp(`"${name}"\\s*:\\s*"([^"]+)"`).exec(body) || new RegExp(`<${name}>([^<]+)</${name}>`).exec(body) || [])[1];
-  const who = pick('employeeNoString'), when = new Date(pick('dateTime') || '');
-  // Heartbeats and door events carry no employee number; they only prove the device is alive.
-  if (who && !isNaN(when)) await ingestPunches([{ fingerprint_id: who, at: when }], { deviceId: dev.id });
-  else await q('UPDATE devices SET last_sync_at = now() WHERE id=$1', [dev.id]);
+  if (!dev) return refuseDevice(req, res);
+  // "OK" is sent only after the punch is stored, so a reader that sends again after a failure loses nothing,
+  // and a punch that arrives twice is stored once. Heartbeats and door events only prove the reader is alive.
+  await receiveHik(dev, req);
   res.type('text').send('OK');
 }));
 
-// ---------- Login ----------
-api.post('/auth/login', wrap(async (req, res) => {
-  const { username = '', password = '' } = req.body;
-  const u = await q1('SELECT * FROM employees WHERE lower(employee_no)=lower($1) OR lower(email)=lower($1)', [username.trim()]);
-  if (!u || !u.active) fail(401, 'Wrong employee ID or password');
-  if (u.locked_until && u.locked_until > new Date()) fail(423, 'Too many failed attempts. Try again in 15 minutes.');
+// A wrong password is answered the same way, and takes the same time, whether or not the employee ID exists.
+const NO_USER_HASH = bcrypt.hashSync(crypto.randomBytes(12).toString('hex'), 10);
+const LOCK_AFTER = 5, LOCK_MINUTES = 15;   // FR-05
+api.post('/auth/login', loginLimiter, wrap(async (req, res) => {
+  const { username, password } = req.body;
+  if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) fail(400, 'Enter your employee ID and your password');
+  if (username.length > 200 || password.length > 200) fail(401, 'Wrong employee ID or password');
+  const name = username.trim();
+  const u = await q1('SELECT * FROM employees WHERE lower(employee_no)=lower($1) OR lower(email)=lower($1)', [name]);
+  if (!u || !u.active) {
+    await bcrypt.compare(password, NO_USER_HASH);
+    await audit(null, 'login-failed', 'employee', u?.id, null, { username: name.slice(0, 60), ip: req.ip, why: u ? 'inactive' : 'unknown' });
+    fail(401, 'Wrong employee ID or password');
+  }
+  if (u.locked_until && u.locked_until > new Date()) fail(423, `Too many failed attempts. Try again in ${LOCK_MINUTES} minutes, or ask HR to set a new password.`);
   if (!(await bcrypt.compare(password, u.password_hash))) {
-    const n = u.failed_logins + 1;
+    const n = u.failed_logins + 1, lock = n >= LOCK_AFTER;
     await q('UPDATE employees SET failed_logins=$2, locked_until=$3 WHERE id=$1',
-      [u.id, n >= 5 ? 0 : n, n >= 5 ? new Date(Date.now() + 15 * 60000) : null]);
+      [u.id, lock ? 0 : n, lock ? new Date(Date.now() + LOCK_MINUTES * 60000) : null]);
+    await audit(u, 'login-failed', 'employee', u.id, null, { ip: req.ip, attempt: n });
+    if (lock) {
+      await audit(u, 'account-locked', 'employee', u.id, null, { ip: req.ip, minutes: LOCK_MINUTES });
+      // Administrators hear about it once a day per person: it is either a forgotten password or someone guessing.
+      for (const adm of await q("SELECT id FROM employees WHERE role = 'admin' AND active AND id <> $1", [u.id]))
+        await notify(adm.id, 'An account was locked', `${u.full_name} (${u.employee_no}): ${LOCK_AFTER} wrong passwords in a row. The account opens again after ${LOCK_MINUTES} minutes. If they forgot the password, set a new one for them.`,
+          { key: `locked-${u.id}-${today()}`, link: `/employees?open=${u.id}` });
+    }
     fail(401, 'Wrong employee ID or password');
   }
   await q('UPDATE employees SET failed_logins=0, locked_until=NULL WHERE id=$1', [u.id]);
-  await audit(u, 'login', 'employee', u.id);
-  res.json({ token: sign(u), user: { id: u.id, full_name: u.full_name, role: u.role, employee_no: u.employee_no, must_change_password: u.must_change_password } });
+  await audit(u, 'login', 'employee', u.id, null, { ip: req.ip });
+  const token = sign(u);
+  setSessionCookie(req, res, token);
+  res.json({ token, user: { id: u.id, full_name: u.full_name, role: u.role, employee_no: u.employee_no, must_change_password: u.must_change_password } });
 }));
+// Logging out works even when the session has already ended.
+api.post('/auth/logout', (req, res) => { clearSessionCookie(req, res); res.json({ ok: true }); });
 
 api.use(auth);
 
 api.get('/me', (req, res) => res.json(req.user));
-api.post('/auth/change-password', wrap(async (req, res) => {
-  const { current = '', next = '' } = req.body;
+api.post('/auth/change-password', passwordLimiter, wrap(async (req, res) => {
+  const { current, next } = req.body;
+  if (typeof current !== 'string' || typeof next !== 'string') fail(400, 'Enter the current password and the new one');
   if (next.length < 8) fail(400, 'The new password needs at least 8 characters');
+  if (next.length > 200) fail(400, 'The new password is too long');
   if (next === current) fail(400, 'The new password must be different from the current one');
   const u = await q1('SELECT password_hash FROM employees WHERE id=$1', [req.user.id]);
   if (!(await bcrypt.compare(current, u.password_hash))) fail(400, 'The current password is wrong');
-  await q('UPDATE employees SET password_hash=$2, must_change_password=false WHERE id=$1', [req.user.id, await bcrypt.hash(next, 10)]);
-  await audit(req.user, 'change-password', 'employee', req.user.id);
-  res.json({ ok: true });
+  // Every session opened with the old password ends; this one continues with a new token.
+  const me = await q1('UPDATE employees SET password_hash=$2, must_change_password=false, token_version = token_version + 1 WHERE id=$1 RETURNING id, token_version',
+    [req.user.id, await bcrypt.hash(next, 10)]);
+  await audit(req.user, 'change-password', 'employee', req.user.id, null, { ip: req.ip });
+  const token = sign(me);
+  setSessionCookie(req, res, token);
+  res.json({ ok: true, token });
 }));
 
 // ---------- Employees ----------
@@ -136,7 +173,8 @@ async function linkPunches(empId, fingerprintId) {
   const rows = await q('UPDATE punches SET employee_id=$1 WHERE fingerprint_id=$2 AND employee_id IS NULL RETURNING punched_at', [empId, fingerprintId]);
   for (const d of new Set(rows.map(r => local(r.punched_at).date))) await processDay(empId, d);
 }
-api.post('/employees', HR, wrap(async (req, res) => {
+async function createEmployee(body, user) {
+  const req = { body, user };
   const f = employeeFields(req.body, req.user);
   const temp = pickPassword(req.body.password);
   const shift = f[6] || (await q1('SELECT id FROM shifts ORDER BY id LIMIT 1'))?.id;
@@ -153,8 +191,9 @@ api.post('/employees', HR, wrap(async (req, res) => {
   await employmentEvent(e.id, 'hired', f[7] || today(), probation ? `On probation until ${probationEnd}` : 'Permanent from the start', req.user);
   await linkPunches(e.id, f[8]);
   await audit(req.user, 'create', 'employee', e.id, null, { employee_no: f[0], full_name: f[1], role: f[4], employment_status: probation ? 'probation' : 'permanent' });
-  res.json({ id: e.id, temp_password: temp, probation_end: probationEnd });
-}));
+  return { id: e.id, temp_password: temp, probation_end: probationEnd };
+}
+api.post('/employees', HR, wrap(async (req, res) => res.json(await createEmployee(req.body, req.user))));
 api.put('/employees/:id', HR, wrap(async (req, res) => {
   const old = await q1('SELECT * FROM employees WHERE id=$1', [req.params.id]);
   if (!old) fail(404, 'Employee not found');
@@ -280,9 +319,12 @@ api.get('/employees/:id/history', HR, wrap(async (req, res) => {
 }));
 api.post('/employees/:id/reset-password', HR, wrap(async (req, res) => {
   const temp = pickPassword(req.body.password);
-  const e = await q1('UPDATE employees SET password_hash=$2, must_change_password=true, failed_logins=0, locked_until=NULL WHERE id=$1 RETURNING id',
+  const target = await q1('SELECT id, role FROM employees WHERE id=$1', [req.params.id]);
+  if (!target) fail(404, 'Employee not found');
+  if (target.role === 'admin' && req.user.role !== 'admin') fail(403, 'Only an administrator can set an administrator\'s password');
+  // The person's open sessions end at once: a new password is often set because the old one leaked.
+  const e = await q1('UPDATE employees SET password_hash=$2, must_change_password=true, failed_logins=0, locked_until=NULL, token_version = token_version + 1 WHERE id=$1 RETURNING id',
     [req.params.id, await bcrypt.hash(temp, 10)]);
-  if (!e) fail(404, 'Employee not found');
   await audit(req.user, 'reset-password', 'employee', e.id);
   res.json({ temp_password: temp });
 }));
@@ -343,39 +385,67 @@ api.post('/branches', HR, wrap(async (req, res) => {
 api.post('/departments', HR, wrap(async (req, res) => {
   const b = req.body; if (!b.name?.trim()) fail(400, 'Name is required');
   const args = [b.name.trim(), b.branch_id || null, b.supervisor_id || null];
+  const old = b.id ? await q1('SELECT * FROM departments WHERE id=$1', [b.id]) : null;
+  if (b.id && !old) fail(404, 'Department not found');
   const r = b.id
     ? await q1('UPDATE departments SET name=$2, branch_id=$3, supervisor_id=$4 WHERE id=$1 RETURNING id', [b.id, ...args])
     : await q1('INSERT INTO departments (name, branch_id, supervisor_id) VALUES ($1,$2,$3) RETURNING id', args);
-  await audit(req.user, b.id ? 'update' : 'create', 'department', r.id, null, b);
+  await audit(req.user, b.id ? 'update' : 'create', 'department', r.id, old, b);
   res.json(r);
 }));
 api.put('/shifts/:id/days', HR, wrap(async (req, res) => {
   const rows = parseDays(req.body.days);
   if (!rows.length) fail(400, 'The standard schedule needs at least one working day');
+  const old = await q('SELECT * FROM shift_days WHERE shift_id=$1 ORDER BY weekday', [req.params.id]);
   await q('DELETE FROM shift_days WHERE shift_id=$1', [req.params.id]);
   for (const r of rows) await q('INSERT INTO shift_days VALUES ($1,$2,$3,$4,$5,$6)', [req.params.id, ...r]);
-  await audit(req.user, 'update', 'shift', req.params.id, null, req.body.days);
+  await audit(req.user, 'update', 'shift', req.params.id, old, req.body.days);
   res.json({ ok: true });
 }));
 api.post('/holidays', HR, wrap(async (req, res) => {
   if (!isDate(req.body.date) || !req.body.name?.trim()) fail(400, 'Date and name are required');
+  await assertOpen(req.body.date);
   const r = await q1('INSERT INTO holidays (date, name) VALUES ($1,$2) ON CONFLICT (date) DO UPDATE SET name=$2 RETURNING id', [req.body.date, req.body.name.trim()]);
   await audit(req.user, 'create', 'holiday', r.id, null, req.body);
   if (req.body.date <= today()) await processRange(req.body.date, req.body.date);
   res.json(r);
 }));
 api.delete('/holidays/:id', HR, wrap(async (req, res) => {
+  const found = await q1('SELECT date FROM holidays WHERE id=$1', [req.params.id]);
+  if (found) await assertOpen(found.date);
   const h = await q1('DELETE FROM holidays WHERE id=$1 RETURNING *', [req.params.id]);
   if (h) { await audit(req.user, 'delete', 'holiday', h.id, h); if (h.date <= today()) await processRange(h.date, h.date); }
   res.json({ ok: true });
 }));
+// Ethiopian public holidays for one year. Fixed holidays are converted from the Ethiopian calendar and
+// Easter is calculated; the Muslim holidays are announced each year, so HR adds those by hand.
+const holidayYear = y => { const n = +y || +today().slice(0, 4); if (!(n >= 2020 && n <= 2100)) fail(400, 'Choose a year between 2020 and 2100'); return n; };
+api.get('/holidays/ethiopian', HR, wrap(async (req, res) => {
+  const year = holidayYear(req.query.year), have = new Set((await q('SELECT date FROM holidays')).map(h => h.date));
+  res.json({ year, holidays: ethiopianHolidays(year).map(h => ({ ...h, exists: have.has(h.date) })), announced: ANNOUNCED });
+}));
+api.post('/holidays/preload', HR, wrap(async (req, res) => {
+  const year = holidayYear(req.body.year), added = [], closed = [];
+  let already = 0;
+  for (const h of ethiopianHolidays(year)) {
+    if (await assertOpen(h.date).then(() => false, () => true)) { closed.push(h); continue; }
+    const row = await q1('INSERT INTO holidays (date, name) VALUES ($1,$2) ON CONFLICT (date) DO NOTHING RETURNING id', [h.date, h.name]);
+    if (!row) { already++; continue; }
+    added.push(h);
+    if (h.date <= today()) await processRange(h.date, h.date);
+  }
+  await audit(req.user, 'preload', 'holiday', year, null, { added: added.length });
+  res.json({ year, added, already, closed, announced: ANNOUNCED });
+}));
 api.post('/leave-types', HR, wrap(async (req, res) => {
   const b = req.body; if (!b.name?.trim() || !(+b.days_per_year >= 0)) fail(400, 'Name and days per year are required');
   const args = [b.name.trim(), +b.days_per_year, b.paid !== false, !!b.requires_attachment, !!b.calendar_days, b.active !== false];
+  const old = b.id ? await q1('SELECT * FROM leave_types WHERE id=$1', [b.id]) : null;
+  if (b.id && !old) fail(404, 'Leave type not found');
   const r = b.id
     ? await q1('UPDATE leave_types SET name=$2, days_per_year=$3, paid=$4, requires_attachment=$5, calendar_days=$6, active=$7 WHERE id=$1 RETURNING id', [b.id, ...args])
     : await q1('INSERT INTO leave_types (name, days_per_year, paid, requires_attachment, calendar_days, active) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id', args);
-  await audit(req.user, b.id ? 'update' : 'create', 'leave-type', r.id, null, b);
+  await audit(req.user, b.id ? 'update' : 'create', 'leave-type', r.id, old, b);
   res.json(r);
 }));
 api.get('/settings', HR, wrap(async (req, res) => res.json(await getSettings())));
@@ -389,7 +459,8 @@ api.put('/settings', HR, wrap(async (req, res) => {
   await audit(req.user, 'update', 'settings', null, old, req.body);
   res.json(await getSettings());
 }));
-api.get('/devices', HR, wrap(async (req, res) => res.json(await q('SELECT d.*, b.name AS branch FROM devices d LEFT JOIN branches b ON b.id = d.branch_id ORDER BY d.name'))));
+api.get('/devices', HR, wrap(async (req, res) => res.json(await devicesHealth())));
+api.get('/devices/:id/log', HR, wrap(async (req, res) => res.json(await q('SELECT id, at, level, code, message, detail FROM device_log WHERE device_id=$1 ORDER BY id DESC LIMIT 100', [req.params.id]))));
 api.post('/devices', HR, wrap(async (req, res) => {
   const b = req.body; if (!b.name?.trim() || !b.serial_no?.trim()) fail(400, 'Name and serial number are required');
   const r = await q1('INSERT INTO devices (name, serial_no, branch_id, api_key) VALUES ($1,$2,$3,$4) RETURNING *',
@@ -399,8 +470,8 @@ api.post('/devices', HR, wrap(async (req, res) => {
 }));
 api.delete('/devices/:id', HR, wrap(async (req, res) => {
   await q('UPDATE punches SET device_id=NULL WHERE device_id=$1', [req.params.id]);
-  await q('DELETE FROM devices WHERE id=$1', [req.params.id]);
-  await audit(req.user, 'delete', 'device', req.params.id);
+  const old = await q1('DELETE FROM devices WHERE id=$1 RETURNING id, name, serial_no, branch_id', [req.params.id]);
+  if (old) await audit(req.user, 'delete', 'device', req.params.id, old);
   res.json({ ok: true });
 }));
 
@@ -465,24 +536,30 @@ api.get('/attendance/exceptions', allow('supervisor', 'hr', 'admin'), wrap(async
 
 // One place for every manual change: HR edits, accepted exceptions and approved corrections.
 async function setManual(user, empId, date, { check_in, check_out, status, note }, action) {
+  await assertOpen(date);
   const old = await q1('SELECT * FROM attendance WHERE employee_id=$1 AND date=$2', [empId, date]);
-  const inMin = hhmmToMin(check_in), outMin = hhmmToMin(check_out);
-  let r;
+  const inMin = hhmmToMin(check_in), outMin = hhmmToMin(check_out), s = await getSettings();
+  const ctx = await dayContext(empId, date);
+  let r, part = 0;
   if (inMin != null) {
     if (outMin != null && outMin <= inMin) fail(400, 'Check-out must be after check-in');
-    const sched = await scheduleFor(empId, date);
     r = computeRecord({ inAt: toUTC(date, inMin), outAt: outMin != null ? toUTC(date, outMin) : null,
-      sched, holiday: false, leave: false, dayOver: false, s: await getSettings() });
+      sched: ctx.sched, holiday: false, leave: false, dayOver: false, s });
     if (r.status === 'extra') r.status = 'present';
+    part = ctx.leavePart;
   } else {
     if (!['absent', 'leave', 'holiday', 'present'].includes(status)) fail(400, 'Give a check-in time or a status');
     r = { check_in: null, check_out: null, status, late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0 };
   }
-  const row = await q1(`INSERT INTO attendance (employee_id, date, check_in, check_out, status, late_min, early_min, worked_min, overtime_min, flag, manual, note)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,true,$10)
+  const ot = overtimeFields(old, r.overtime_min, s);
+  const row = await q1(`INSERT INTO attendance (employee_id, date, check_in, check_out, status, late_min, early_min, worked_min, overtime_min, flag, manual, note,
+      leave_part, excused_min, overtime_status, overtime_ok_min, overtime_by, overtime_note)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,true,$10,$11,$12,$13,$14,$15,$16)
     ON CONFLICT (employee_id, date) DO UPDATE SET check_in=$3, check_out=$4, status=$5, late_min=$6, early_min=$7,
-      worked_min=$8, overtime_min=$9, flag=NULL, manual=true, note=$10 RETURNING *`,
-    [empId, date, r.check_in, r.check_out, r.status, r.late_min, r.early_min, r.worked_min, r.overtime_min, note]);
+      worked_min=$8, overtime_min=$9, flag=NULL, manual=true, note=$10, leave_part=$11, excused_min=$12,
+      overtime_status=$13, overtime_ok_min=$14, overtime_by=$15, overtime_note=$16 RETURNING *`,
+    [empId, date, r.check_in, r.check_out, r.status, r.late_min, r.early_min, r.worked_min, r.overtime_min, note,
+     part, inMin != null ? ctx.excused : 0, ot.overtime_status, ot.overtime_ok_min, ot.overtime_by, ot.overtime_note]);
   await audit(user, action, 'attendance', row.id, old, row);
   return row;
 }
@@ -494,13 +571,40 @@ api.post('/attendance', HR, wrap(async (req, res) => {
   res.json(await setManual(req.user, +b.employee_id, b.date, { ...b, note: b.note.trim() }, 'manual-edit'));
 }));
 // Accept a flagged record as it is (for example a valid field check-in or an extra working day).
-api.post('/attendance/:id/accept', allow('supervisor', 'hr', 'admin'), wrap(async (req, res) => {
-  const a = await q1('SELECT * FROM attendance WHERE id=$1', [req.params.id]);
-  if (!a || !(await canSee(req.user, a.employee_id)) || a.employee_id === req.user.id) fail(403, 'Not allowed');
+async function acceptRecord(user, id, note) {
+  const a = await q1('SELECT * FROM attendance WHERE id=$1', [id]);
+  if (!a || !(await canSee(user, a.employee_id)) || a.employee_id === user.id) fail(403, 'Not allowed');
+  if (!a.flag) fail(400, 'This day no longer needs a decision');
   if (a.flag === 'missing_out') fail(400, 'A missing check-out needs a time. Use Fix instead.');
-  const row = await q1('UPDATE attendance SET flag=NULL, manual=true, note=$2 WHERE id=$1 RETURNING *', [a.id, req.body.note || 'Accepted']);
-  await audit(req.user, 'accept', 'attendance', a.id, a, row);
-  res.json(row);
+  await assertOpen(a.date);
+  const row = await q1('UPDATE attendance SET flag=NULL, manual=true, note=$2 WHERE id=$1 RETURNING *', [a.id, note || 'Accepted']);
+  await audit(user, 'accept', 'attendance', a.id, a, row);
+  return row;
+}
+// A forgotten check-out: record the person as leaving at the end of their working day.
+async function scheduledOut(user, id, note) {
+  const a = await q1('SELECT * FROM attendance WHERE id=$1', [id]);
+  if (!a || !isHr(user) || a.employee_id === user.id) fail(403, 'Not allowed');
+  if (a.flag !== 'missing_out' || !a.check_in) fail(400, 'This day is not a missing check-out');
+  const ctx = await dayContext(a.employee_id, a.date), inMin = local(a.check_in).min;
+  if (!ctx.sched) fail(400, 'It was not a working day for this person, so there is no end time to use. Fix it by hand.');
+  if (ctx.sched.end_min <= inMin) fail(400, 'They arrived after the end of the working day. Fix it by hand.');
+  return setManual(user, a.employee_id, a.date, { check_in: minToText(inMin), check_out: minToText(ctx.sched.end_min),
+    note: note || 'No check-out recorded: end of the working day used' }, 'bulk-fix');
+}
+api.post('/attendance/:id/accept', allow('supervisor', 'hr', 'admin'), wrap(async (req, res) => res.json(await acceptRecord(req.user, req.params.id, req.body.note))));
+// Many flagged days in one step (FR-59). Each day succeeds or fails by itself, and the answer says which.
+api.post('/attendance/exceptions/bulk', allow('supervisor', 'hr', 'admin'), wrap(async (req, res) => {
+  const { ids, action } = req.body, note = typeof req.body.note === 'string' ? req.body.note.trim() : '';
+  if (!Array.isArray(ids) || !ids.length || ids.length > 200 || !ids.every(i => Number.isInteger(i) && i > 0)) fail(400, 'Choose between 1 and 200 days');
+  if (!['accept', 'scheduled_out'].includes(action)) fail(400, 'Choose what to do with the chosen days');
+  if (action === 'scheduled_out' && !isHr(req.user)) fail(403, 'Only HR can fill in a check-out time');
+  const results = [];
+  for (const id of [...new Set(ids)]) {
+    try { await (action === 'accept' ? acceptRecord : scheduledOut)(req.user, id, note); results.push({ id, ok: true }); }
+    catch (e) { if (!e.status) throw e; results.push({ id, ok: false, error: e.message }); }
+  }
+  res.json({ done: results.filter(r => r.ok).length, failed: results.filter(r => !r.ok).length, results });
 }));
 api.post('/attendance/reprocess', HR, wrap(async (req, res) => {
   if (!isDate(req.body.from) || !isDate(req.body.to) || req.body.to < req.body.from) fail(400, 'Choose a valid date range');
@@ -512,13 +616,23 @@ api.post('/attendance/reprocess', HR, wrap(async (req, res) => {
 
 // ---------- Corrections ----------
 // Requests still waiting that this user is allowed to decide (see approvals.js for the rule).
+const DOCS = '(SELECT count(*)::int FROM leave_attachments x WHERE x.leave_request_id = r.id) AS documents';
+const WAITING = {
+  leave: () => [`SELECT r.*, e.full_name, e.department_id, d.name AS department, t.name AS leave_type, t.requires_attachment, ${DOCS} FROM leave_requests r
+      JOIN employees e ON e.id = r.employee_id JOIN leave_types t ON t.id = r.leave_type_id LEFT JOIN departments d ON d.id = e.department_id
+      WHERE r.status = 'pending' AND r.employee_id <> $1 ORDER BY r.created_at`, []],
+  corrections: () => [`SELECT c.*, e.full_name, d.name AS department FROM corrections c JOIN employees e ON e.id = c.employee_id
+      LEFT JOIN departments d ON d.id = e.department_id WHERE c.status = 'pending' AND c.employee_id <> $1 ORDER BY c.created_at`, []],
+  permissions: () => [`SELECT p.*, e.full_name, d.name AS department FROM permissions p JOIN employees e ON e.id = p.employee_id
+      LEFT JOIN departments d ON d.id = e.department_id WHERE p.status = 'pending' AND p.employee_id <> $1 ORDER BY p.created_at`, []],
+  // Overtime from the last two months that nobody has decided yet.
+  overtime: () => [`SELECT a.id, a.employee_id, a.date, a.check_in, a.check_out, a.overtime_min, a.worked_min, e.full_name, d.name AS department
+      FROM attendance a JOIN employees e ON e.id = a.employee_id LEFT JOIN departments d ON d.id = e.department_id
+      WHERE a.overtime_status = 'pending' AND a.employee_id <> $1 AND a.date >= $2 ORDER BY a.date`, [addDays(today(), -62)]],
+};
 async function waitingFor(user, kind) {
-  const rows = kind === 'leave'
-    ? await q(`SELECT r.*, e.full_name, e.department_id, d.name AS department, t.name AS leave_type FROM leave_requests r
-        JOIN employees e ON e.id = r.employee_id JOIN leave_types t ON t.id = r.leave_type_id LEFT JOIN departments d ON d.id = e.department_id
-        WHERE r.status = 'pending' AND r.employee_id <> $1 ORDER BY r.created_at`, [user.id])
-    : await q(`SELECT c.*, e.full_name, d.name AS department FROM corrections c JOIN employees e ON e.id = c.employee_id
-        LEFT JOIN departments d ON d.id = e.department_id WHERE c.status = 'pending' AND c.employee_id <> $1 ORDER BY c.created_at`, [user.id]);
+  const [sql, extra] = WAITING[kind]();
+  const rows = await q(sql, [user.id, ...extra]);
   const may = new Map(), out = [];
   for (const r of rows) {
     if (!may.has(r.employee_id)) may.set(r.employee_id, await canDecide(user, r.employee_id));
@@ -526,12 +640,14 @@ async function waitingFor(user, kind) {
   }
   return out;
 }
+const waitingCount = async user => { let n = 0; for (const kind of Object.keys(WAITING)) n += (await waitingFor(user, kind)).length; return n; };
 // The people who will decide, by name, so the employee is never left guessing.
+const approverName = x => x.standing_in_for ? `${x.full_name} (standing in for ${x.standing_in_for})` : x.full_name;
 api.get('/approvers', wrap(async (req, res) => {
   const id = +req.query.employee_id || req.user.id;
   if (!(await canSee(req.user, id))) fail(403, 'Not allowed');
   const a = await approversOf(id);
-  res.json({ via: a.via, names: a.list.map(x => x.full_name) });
+  res.json({ via: a.via, names: a.list.map(approverName) });
 }));
 api.post('/corrections', wrap(async (req, res) => {
   const b = req.body, s = await getSettings();
@@ -539,6 +655,7 @@ api.post('/corrections', wrap(async (req, res) => {
   if (!isDate(b.date) || b.date > today()) fail(400, 'Choose a date that is not in the future');
   if (b.date < addDays(today(), -(+s.correction_window_days + 2))) fail(400, `Corrections are accepted only within ${s.correction_window_days} working days`);
   if (hhmmToMin(b.requested_in) == null && hhmmToMin(b.requested_out) == null) fail(400, 'Give the correct check-in or check-out time');
+  await assertOpen(b.date);
   if (!b.reason?.trim()) fail(400, 'A reason is required');
   if (await q1("SELECT 1 FROM corrections WHERE employee_id=$1 AND date=$2 AND status='pending'", [req.user.id, b.date]))
     fail(400, 'A correction for this day is already waiting for a decision');
@@ -600,6 +717,7 @@ api.put('/leave/balances', HR, wrap(async (req, res) => {
 }));
 // Approving or rejecting, in one place: used when an approver decides and when HR records leave for someone.
 async function settleLeave(user, r, approve, note) {
+  if (approve) await assertOpen(r.start_date, r.end_date);
   await q('UPDATE leave_requests SET status=$2, decided_by=$3, decided_at=now(), decision_note=$4 WHERE id=$1',
     [r.id, approve ? 'approved' : 'rejected', user.id, note || null]);
   if (approve) {
@@ -612,7 +730,7 @@ async function settleLeave(user, r, approve, note) {
   const t = await q1('SELECT * FROM leave_types WHERE id=$1', [r.leave_type_id]);
   const bal = await getBalance(r.employee_id, t, +r.start_date.slice(0, 4));
   await notify(r.employee_id, `${t.name} leave ${approve ? 'approved' : 'rejected'} by ${user.full_name}`,
-    `${r.start_date} to ${r.end_date} (${plural(r.days, 'day')})${note ? '. ' + note : ''}. ` +
+    `${r.half ? `${r.start_date}, ${r.half === 'am' ? 'morning' : 'afternoon'} only` : `${r.start_date} to ${r.end_date}`} (${plural(r.days, 'day')})${note ? '. ' + note : ''}. ` +
     `You have taken ${plural(bal.used, 'day')} of ${t.name.toLowerCase()} leave this year and have ${plural(bal.entitled - bal.used, 'day')} left.`, { link: '/leave' });
 }
 api.post('/leave/requests', wrap(async (req, res) => {
@@ -625,6 +743,10 @@ api.post('/leave/requests', wrap(async (req, res) => {
   if (!emp.track_attendance) fail(400, 'Attendance and leave are not recorded for this account');
   if (!isDate(b.start_date) || !isDate(b.end_date) || b.end_date < b.start_date) fail(400, 'Choose a valid start and end date');
   if (b.start_date.slice(0, 4) !== b.end_date.slice(0, 4)) fail(400, 'Leave that runs into the next year needs two requests, one for each year, because each year has its own balance');
+  const half = b.half || null;
+  if (half && !['am', 'pm'].includes(half)) fail(400, 'Choose the morning or the afternoon');
+  if (half && b.start_date !== b.end_date) fail(400, 'Half a day of leave is for one day only');
+  await assertOpen(b.start_date, b.end_date);
   const t = await q1('SELECT * FROM leave_types WHERE id=$1 AND active', [b.leave_type_id]);
   if (!t) fail(400, 'Choose a leave type');
   if (t.is_annual && emp.employment_status === 'probation' && s.annual_leave_during_probation !== 'true' && !recorded)
@@ -634,7 +756,7 @@ api.post('/leave/requests', wrap(async (req, res) => {
   if (await q1(`SELECT 1 FROM leave_requests WHERE employee_id=$1 AND status IN ('pending','approved')
                 AND start_date <= $3 AND end_date >= $2`, [empId, b.start_date, b.end_date]))
     fail(400, 'These dates overlap another leave request');
-  const days = await countLeaveDays(empId, b.start_date, b.end_date, t.calendar_days);
+  const days = await countLeaveDays(empId, b.start_date, b.end_date, t.calendar_days, half);
   if (!days) fail(400, 'There are no working days in this range');
   const year = +b.start_date.slice(0, 4);
   const bal = await getBalance(empId, t, year);
@@ -642,23 +764,24 @@ api.post('/leave/requests', wrap(async (req, res) => {
                              AND status='pending' AND EXTRACT(year FROM start_date) = $3`, [empId, t.id, year])).n;
   const remaining = bal.entitled - bal.used - pending;
   if (days > remaining) fail(400, `Not enough ${t.name} leave: ${days} days requested, ${remaining} remaining`);
-  const r = await q1('INSERT INTO leave_requests (employee_id, leave_type_id, start_date, end_date, days, reason) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
-    [empId, t.id, b.start_date, b.end_date, days, b.reason?.trim() || null]);
+  const r = await q1('INSERT INTO leave_requests (employee_id, leave_type_id, start_date, end_date, days, reason, half) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',
+    [empId, t.id, b.start_date, b.end_date, days, b.reason?.trim() || null, half]);
   if (recorded) {
     await settleLeave(req.user, r, true, 'Recorded by HR');
-    return res.json({ id: r.id, days, status: 'approved', waiting_for: [] });
+    return res.json({ id: r.id, days, status: 'approved', waiting_for: [], needs_document: false });
   }
   for (const a of approvers) await notify(a.id, 'Leave request to review',
-    `${emp.full_name}: ${t.name}, ${b.start_date} to ${b.end_date} (${plural(days, 'day')}). ` +
+    `${emp.full_name}: ${t.name}, ${half ? `${b.start_date}, ${half === 'am' ? 'morning' : 'afternoon'} only` : `${b.start_date} to ${b.end_date}`} (${plural(days, 'day')}). ` +
     `Already taken this year: ${plural(bal.used, 'day')}. Left if approved: ${plural(remaining - days, 'day')} of ${bal.entitled}.`, { link: '/approvals' });
-  res.json({ id: r.id, days, status: 'pending', waiting_for: approvers.map(a => a.full_name) });
+  // Sick and maternity leave need a document (a medical certificate) before they can be approved.
+  res.json({ id: r.id, days, status: 'pending', waiting_for: approvers.map(a => a.full_name), needs_document: t.requires_attachment });
 }));
 api.get('/leave/requests', wrap(async (req, res) => {
   // One person's whole leave history (for HR and their supervisor).
   if (req.query.employee_id) {
     const id = +req.query.employee_id;
     if (!(await canSee(req.user, id))) fail(403, 'Not allowed');
-    return res.json(await q(`SELECT r.*, t.name AS leave_type, x.full_name AS decided_by_name FROM leave_requests r
+    return res.json(await q(`SELECT r.*, t.name AS leave_type, t.requires_attachment, ${DOCS}, x.full_name AS decided_by_name FROM leave_requests r
       JOIN leave_types t ON t.id = r.leave_type_id LEFT JOIN employees x ON x.id = r.decided_by
       WHERE r.employee_id=$1 ORDER BY r.start_date DESC LIMIT 300`, [id]));
   }
@@ -681,7 +804,7 @@ api.get('/leave/requests', wrap(async (req, res) => {
   if (scope !== 'mine' && req.user.role === 'employee') fail(403, 'Not allowed');
   const where = scope === 'mine' ? 'r.employee_id = $2 AND $1::int[] IS NULL'
     : `($1::int[] IS NULL OR e.department_id = ANY($1)) ${scope === 'pending' ? "AND r.status = 'pending' AND r.employee_id <> $2" : 'AND $2 = $2'}`;
-  res.json(await q(`SELECT r.*, e.full_name, d.name AS department, t.name AS leave_type, x.full_name AS decided_by_name
+  res.json(await q(`SELECT r.*, e.full_name, d.name AS department, t.name AS leave_type, t.requires_attachment, ${DOCS}, x.full_name AS decided_by_name
     FROM leave_requests r JOIN employees e ON e.id = r.employee_id JOIN leave_types t ON t.id = r.leave_type_id
     LEFT JOIN departments d ON d.id = e.department_id LEFT JOIN employees x ON x.id = r.decided_by
     WHERE ${where} ORDER BY r.created_at DESC LIMIT 300`, [depts, req.user.id]));
@@ -691,6 +814,16 @@ api.post('/leave/requests/:id/decide', wrap(async (req, res) => {
   if (!r || !(await canDecide(req.user, r.employee_id))) fail(403, 'This request is not yours to decide');
   const approve = !!req.body.approve, note = req.body.note?.trim() || null;
   if (!approve && !note) fail(400, 'Give the employee a reason for rejecting');
+  if (approve) {
+    const t = await q1('SELECT name, requires_attachment FROM leave_types WHERE id=$1', [r.leave_type_id]);
+    const docs = (await q1('SELECT count(*)::int AS n FROM leave_attachments WHERE leave_request_id=$1', [r.id])).n;
+    if (t.requires_attachment && !docs) {
+      // HR may approve without the file when the paper was shown to them, and must say so.
+      const waived = isHr(req.user) && typeof req.body.document_waived === 'string' ? req.body.document_waived.trim() : '';
+      if (!waived) fail(400, `${t.name} leave needs a document (for example a medical certificate) and none is attached yet. Ask the employee to add it to the request.${isHr(req.user) ? ' If you have seen the paper yourself, approve with a note saying so.' : ''}`);
+      await q('UPDATE leave_requests SET document_waived=$2 WHERE id=$1', [r.id, waived]);
+    }
+  }
   await settleLeave(req.user, r, approve, note);
   res.json({ ok: true });
 }));
@@ -699,6 +832,7 @@ api.post('/leave/requests/:id/cancel', wrap(async (req, res) => {
   if (!r) fail(404, 'Not found');
   const own = r.employee_id === req.user.id && r.status === 'pending';
   if (!own && !(isHr(req.user) && ['pending', 'approved'].includes(r.status))) fail(403, 'Only a pending request can be cancelled');
+  if (r.status === 'approved') await assertOpen(r.start_date, r.end_date);
   await q("UPDATE leave_requests SET status='cancelled' WHERE id=$1", [r.id]);
   if (r.status === 'approved') {
     await q('UPDATE leave_balances SET used = used - $4 WHERE employee_id=$1 AND leave_type_id=$2 AND year=$3',
@@ -731,7 +865,7 @@ api.get('/dashboard/me', wrap(async (req, res) => {
         count(*) FILTER (WHERE status='leave')::int AS leave, COALESCE(sum(worked_min),0)::int AS worked_min
       FROM attendance WHERE employee_id=$1 AND date >= $2 AND date <= $3`, [req.user.id, t.slice(0, 8) + '01', t]),
     unread: (await q1('SELECT count(*)::int AS n FROM notifications WHERE employee_id=$1 AND read_at IS NULL', [req.user.id])).n,
-    approvers: await approversOf(req.user.id).then(a => ({ via: a.via, names: a.list.map(x => x.full_name) })),
+    approvers: await approversOf(req.user.id).then(a => ({ via: a.via, names: a.list.map(approverName) })),
     place: await q1(`SELECT d.name AS department, b.name AS office, s.full_name AS supervisor FROM employees e LEFT JOIN departments d ON d.id = e.department_id
       LEFT JOIN branches b ON b.id = d.branch_id LEFT JOIN employees s ON s.id = d.supervisor_id AND s.id <> e.id WHERE e.id=$1`, [req.user.id]),
     employment: await q1(`SELECT employment_status, hire_date, probation_end, confirmed_on,
@@ -747,8 +881,8 @@ async function monthlyRows(user, query) {
       count(a.id) FILTER (WHERE a.status IN ('present','late','half_day','extra'))::int AS days_worked,
       count(a.id) FILTER (WHERE a.status = 'late')::int AS late_days,
       count(a.id) FILTER (WHERE a.status = 'half_day')::int AS half_days,
-      count(a.id) FILTER (WHERE a.status = 'absent')::int AS absent_days,
-      count(a.id) FILTER (WHERE a.status = 'leave')::int AS leave_days,
+      COALESCE(sum(CASE WHEN a.status = 'absent' THEN 1 - a.leave_part ELSE 0 END), 0) AS absent_days,
+      COALESCE(sum(CASE WHEN a.status = 'leave' THEN 1 ELSE a.leave_part END), 0) AS leave_days,
       COALESCE(sum(a.late_min),0)::int AS late_min, COALESCE(sum(a.early_min),0)::int AS early_min,
       COALESCE(sum(a.worked_min),0)::int AS worked_min, COALESCE(sum(a.overtime_min),0)::int AS overtime_min,
       count(a.id) FILTER (WHERE a.flag IS NOT NULL)::int AS open_exceptions
@@ -862,11 +996,10 @@ api.get('/dashboard/team', REPORT, wrap(async (req, res) => {
     probation_due: await n(`SELECT count(*)::int AS n FROM employees e WHERE ${scope} AND e.active
       AND e.employment_status = 'probation' AND e.probation_end <= $3`, [addDays(to, +s.probation_alert_days)]),
     absent_streak: await n(`SELECT count(*)::int AS n FROM employees e WHERE ${scope} AND e.active AND ${ABSENT_STREAK('e')} >= $3`, [+s.absence_alert_days || 9999]),
-    approvals: (await waitingFor(req.user, 'leave')).length + (await waitingFor(req.user, 'corrections')).length,
+    approvals: await waitingCount(req.user),
   };
   const devices = isHr(req.user) || req.user.role === 'management'
-    ? (await q('SELECT id, name, last_sync_at FROM devices ORDER BY name')).map(d => ({
-        ...d, online: !!d.last_sync_at && Date.now() - new Date(d.last_sync_at) < +s.device_alert_min * 60000 }))
+    ? (await devicesHealth()).map(d => ({ id: d.id, name: d.name, last_sync_at: d.last_sync_at, last_punch_at: d.last_punch_at, online: d.online, state: d.state, state_text: d.state_text, punches_today: d.punches_today }))
     : [];
   res.json({ from, to, days, employees, today: await day(to), previous: prevDate ? { date: prevDate, ...(await day(prevDate)) } : null,
     trend, arrivals, shift_start: start, grace_min: +s.grace_min, departments, late_leaders: lateLeaders, recent, watch, devices });
@@ -891,7 +1024,7 @@ api.get('/attendance/week', allow('supervisor', 'hr', 'admin', 'management'), wr
 // Small numbers shown beside the menu items, so people see at a glance where work is waiting.
 api.get('/counts', wrap(async (req, res) => {
   const notifications = (await q1('SELECT count(*)::int AS n FROM notifications WHERE employee_id=$1 AND read_at IS NULL', [req.user.id])).n;
-  const approvals = (await waitingFor(req.user, 'leave')).length + (await waitingFor(req.user, 'corrections')).length;
+  const approvals = await waitingCount(req.user);
   if (req.user.role === 'employee' || req.user.role === 'management') return res.json({ exceptions: 0, approvals, notifications });
   const depts = await visibleDepartments(req.user);
   const one = async (sql, extra = []) => (await q1(sql, [depts, ...extra])).n;
@@ -916,6 +1049,337 @@ api.post('/notifications/read', wrap(async (req, res) => {
 }));
 api.get('/audit', HR, wrap(async (req, res) => res.json(await q(`SELECT a.*, e.full_name AS user_name FROM audit_log a
   LEFT JOIN employees e ON e.id = a.user_id ORDER BY a.id DESC LIMIT 300`))));
+
+// ---------- Backups: HR sees whether they work; an administrator can make or test one now ----------
+api.get('/system/backup', HR, wrap(async (req, res) => res.json(await backupStatus())));
+api.post('/system/backup', allow('admin'), wrap(async (req, res) => {
+  const r = await backupNow().catch(e => fail(409, e.message));
+  await audit(req.user, 'backup', 'database', null, null, { file: r.file, size: r.size });
+  res.json(await backupStatus());
+}));
+api.post('/system/backup/verify', allow('admin'), wrap(async (req, res) => {
+  const r = await verifyNow().catch(e => fail(409, e.message));
+  await audit(req.user, 'backup-verify', 'database', null, null, r);
+  res.json({ ...(await backupStatus()), checked: r });
+}));
+
+// ---------- Month close and payroll (FR-64) ----------
+const MONTHS = allow('hr', 'admin', 'management');
+api.get('/months', MONTHS, wrap(async (req, res) => res.json(await listMonths())));
+api.get('/months/:month', MONTHS, wrap(async (req, res) => res.json(await monthDetail(req.params.month))));
+api.post('/months/:month/close', HR, wrap(async (req, res) => {
+  const people = await closeMonth(req.user, req.params.month, typeof req.body.note === 'string' ? req.body.note.trim() : '');
+  res.json({ ok: true, people });
+}));
+// Reopening is for an administrator only, and always with a reason.
+api.post('/months/:month/reopen', allow('admin'), wrap(async (req, res) => {
+  await reopenMonth(req.user, req.params.month, typeof req.body.reason === 'string' ? req.body.reason.trim() : '');
+  res.json({ ok: true });
+}));
+api.get('/months/:month/payroll.xlsx', MONTHS, wrap(async (req, res) => {
+  const wb = await payrollWorkbook(req.params.month);
+  await audit(req.user, 'export', 'payroll', req.params.month);
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="payroll_${req.params.month}.xlsx"`);
+  await wb.xlsx.write(res); res.end();
+}));
+
+// ---------- Permission: a few hours off inside a working day ----------
+// Approved by the same people as leave. An approved permission that starts the day or ends it moves the
+// expected arrival or departure, so the person is not marked late or leaving early for that time.
+api.post('/permissions', wrap(async (req, res) => {
+  const b = req.body, s = await getSettings();
+  const empId = isHr(req.user) && b.employee_id ? +b.employee_id : req.user.id;
+  const recorded = empId !== req.user.id;
+  const emp = await q1('SELECT id, full_name, active, track_attendance FROM employees WHERE id=$1', [empId]);
+  if (!emp?.active) fail(400, 'This person no longer works here');
+  if (!emp.track_attendance) fail(400, 'Attendance is not recorded for this account');
+  if (!isDate(b.date) || b.date < addDays(today(), -7) || b.date > addDays(today(), 60)) fail(400, 'Choose a day between a week ago and two months ahead');
+  await assertOpen(b.date);
+  const from = hhmmToMin(b.from), to = hhmmToMin(b.to);
+  if (from == null || to == null || to <= from) fail(400, 'Give the time you leave and the time you are back');
+  if (typeof b.reason !== 'string' || !b.reason.trim()) fail(400, 'A reason is required');
+  const max = +s.permission_max_hours * 60;
+  if (max > 0 && to - from > max) fail(400, `A permission is for at most ${s.permission_max_hours} hours. For longer, ask for half a day of leave.`);
+  const ctx = await dayContext(empId, b.date);
+  if (!ctx.base || ctx.holiday) fail(400, 'That is not a working day');
+  if (ctx.fullLeave) fail(400, 'That day is already a day of leave');
+  if (from < ctx.base.start_min || to > ctx.base.end_min) fail(400, `The permission must be inside working hours (${minToText(ctx.base.start_min)} to ${minToText(ctx.base.end_min)})`);
+  if (await q1("SELECT 1 FROM permissions WHERE employee_id=$1 AND date=$2 AND status IN ('pending','approved') AND from_min < $4 AND to_min > $3", [empId, b.date, from, to]))
+    fail(400, 'This overlaps another permission on the same day');
+  const approvers = recorded ? [] : (await approversOf(empId)).list;
+  if (!recorded && !approvers.length) fail(400, NO_APPROVER);
+  const p = await q1(`INSERT INTO permissions (employee_id, date, from_min, to_min, reason, status, decided_by, decided_at, decision_note)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+    [empId, b.date, from, to, b.reason.trim(), recorded ? 'approved' : 'pending', recorded ? req.user.id : null, recorded ? new Date() : null, recorded ? 'Recorded by HR' : null]);
+  if (recorded) {
+    await audit(req.user, 'approve', 'permission', p.id, null, p);
+    if (b.date <= today()) await processDay(empId, b.date);
+    await notify(empId, 'A permission was recorded for you', `${b.date}, ${minToText(from)} to ${minToText(to)}, by ${req.user.full_name}.`, { link: '/leave' });
+    return res.json({ id: p.id, status: 'approved', waiting_for: [] });
+  }
+  for (const a of approvers) await notify(a.id, 'Permission request to review', `${emp.full_name}: ${b.date}, ${minToText(from)} to ${minToText(to)}. ${b.reason.trim()}`, { link: '/approvals' });
+  res.json({ id: p.id, status: 'pending', waiting_for: approvers.map(a => a.full_name) });
+}));
+api.get('/permissions', wrap(async (req, res) => {
+  if (req.query.scope === 'pending') return res.json(await waitingFor(req.user, 'permissions'));
+  const id = +req.query.employee_id || req.user.id;
+  if (!(await canSee(req.user, id))) fail(403, 'Not allowed');
+  res.json(await q(`SELECT p.*, x.full_name AS decided_by_name FROM permissions p LEFT JOIN employees x ON x.id = p.decided_by
+    WHERE p.employee_id=$1 ORDER BY p.date DESC, p.from_min LIMIT 200`, [id]));
+}));
+api.post('/permissions/:id/decide', wrap(async (req, res) => {
+  const p = await q1("SELECT * FROM permissions WHERE id=$1 AND status='pending'", [req.params.id]);
+  if (!p || !(await canDecide(req.user, p.employee_id))) fail(403, 'This request is not yours to decide');
+  const approve = !!req.body.approve, note = typeof req.body.note === 'string' ? req.body.note.trim() : '';
+  if (!approve && !note) fail(400, 'Give the employee a reason for rejecting');
+  if (approve) await assertOpen(p.date);
+  await q('UPDATE permissions SET status=$2, decided_by=$3, decided_at=now(), decision_note=$4 WHERE id=$1', [p.id, approve ? 'approved' : 'rejected', req.user.id, note || null]);
+  if (approve && p.date <= today()) await processDay(p.employee_id, p.date);
+  await audit(req.user, approve ? 'approve' : 'reject', 'permission', p.id, p, { approve, note });
+  await notify(p.employee_id, `Permission ${approve ? 'approved' : 'rejected'} by ${req.user.full_name}`,
+    `${p.date}, ${minToText(p.from_min)} to ${minToText(p.to_min)}${note ? '. ' + note : ''}`, { link: '/leave' });
+  res.json({ ok: true });
+}));
+api.post('/permissions/:id/cancel', wrap(async (req, res) => {
+  const p = await q1('SELECT * FROM permissions WHERE id=$1', [req.params.id]);
+  if (!p) fail(404, 'Not found');
+  const own = p.employee_id === req.user.id && p.status === 'pending';
+  if (!own && !(isHr(req.user) && ['pending', 'approved'].includes(p.status))) fail(403, 'Only a request that is still waiting can be withdrawn');
+  if (p.status === 'approved') await assertOpen(p.date);
+  await q("UPDATE permissions SET status='cancelled' WHERE id=$1", [p.id]);
+  if (p.status === 'approved' && p.date <= today()) await processDay(p.employee_id, p.date);
+  await audit(req.user, 'cancel', 'permission', p.id, p);
+  res.json({ ok: true });
+}));
+
+// ---------- Overtime approval (FR-51) ----------
+// Time worked after the end of the day is recorded by itself, but it counts for pay only when approved.
+api.get('/overtime', wrap(async (req, res) => {
+  if (req.query.scope === 'pending') return res.json(await waitingFor(req.user, 'overtime'));
+  const id = +req.query.employee_id || req.user.id;
+  if (!(await canSee(req.user, id))) fail(403, 'Not allowed');
+  res.json(await q(`SELECT a.id, a.date, a.check_out, a.overtime_min, a.overtime_status, a.overtime_ok_min, a.overtime_note, x.full_name AS decided_by_name
+    FROM attendance a LEFT JOIN employees x ON x.id = a.overtime_by WHERE a.employee_id=$1 AND a.overtime_min > 0 AND a.date >= $2 ORDER BY a.date DESC`, [id, addDays(today(), -92)]));
+}));
+api.post('/overtime/:id/decide', wrap(async (req, res) => {
+  const a = await q1("SELECT * FROM attendance WHERE id=$1 AND overtime_status='pending'", [req.params.id]);
+  if (!a || !(await canDecide(req.user, a.employee_id))) fail(403, 'This overtime is not yours to decide');
+  await assertOpen(a.date);
+  const approve = !!req.body.approve, note = typeof req.body.note === 'string' ? req.body.note.trim() : '';
+  if (!approve && !note) fail(400, 'Give the employee a reason for rejecting');
+  // The approver may accept only part of the time.
+  let minutes = a.overtime_min;
+  if (approve && req.body.minutes != null && req.body.minutes !== '') {
+    minutes = Math.round(Number(req.body.minutes));
+    if (!(minutes > 0 && minutes <= a.overtime_min)) fail(400, `Approve between 1 and ${a.overtime_min} minutes`);
+  }
+  const row = await q1('UPDATE attendance SET overtime_status=$2, overtime_ok_min=$3, overtime_by=$4, overtime_note=$5 WHERE id=$1 RETURNING *',
+    [a.id, approve ? 'approved' : 'rejected', approve ? minutes : 0, req.user.id, note || null]);
+  await audit(req.user, approve ? 'approve' : 'reject', 'overtime', a.id, { overtime_min: a.overtime_min, overtime_status: a.overtime_status }, { overtime_ok_min: row.overtime_ok_min, note });
+  await notify(a.employee_id, `Overtime ${approve ? 'approved' : 'not approved'} by ${req.user.full_name}`,
+    `${a.date}: ${approve ? `${minutes} of ${a.overtime_min} minutes count as overtime` : `${a.overtime_min} minutes after the end of the day do not count as overtime`}${note ? '. ' + note : ''}`, { link: '/attendance' });
+  res.json({ ok: true, overtime_ok_min: row.overtime_ok_min });
+}));
+
+// ---------- Delegation: someone decides in an approver's place while they are away ----------
+const DECIDERS = ['supervisor', 'hr', 'admin', 'management'];
+api.get('/delegations', wrap(async (req, res) => res.json(await q(`SELECT g.*, f.full_name AS from_name, t.full_name AS to_name FROM delegations g
+  JOIN employees f ON f.id = g.from_id JOIN employees t ON t.id = g.to_id
+  WHERE g.cancelled_at IS NULL AND g.end_date >= $1 AND ($2 OR g.from_id = $3 OR g.to_id = $3) ORDER BY g.start_date`, [today(), isHr(req.user), req.user.id]))));
+// The people who may stand in: anyone who already decides requests.
+api.get('/delegations/people', allow(...DECIDERS), wrap(async (req, res) => res.json(await q(
+  'SELECT id, full_name, role FROM employees WHERE active AND role = ANY($1) ORDER BY full_name', [DECIDERS]))));
+api.post('/delegations', allow(...DECIDERS), wrap(async (req, res) => {
+  const b = req.body;
+  const fromId = isHr(req.user) && b.from_id ? +b.from_id : req.user.id, toId = +b.to_id;
+  const from = await q1('SELECT id, full_name, role, active FROM employees WHERE id=$1', [fromId]);
+  const to = await q1('SELECT id, full_name, role, active FROM employees WHERE id=$1', [toId || 0]);
+  if (!from?.active || !DECIDERS.includes(from.role)) fail(400, 'Only someone who decides requests can hand them over');
+  if (!to?.active || !DECIDERS.includes(to.role)) fail(400, 'Choose a supervisor, a manager or an HR officer to stand in');
+  if (to.id === from.id) fail(400, 'Choose someone else to stand in');
+  if (!isDate(b.start_date) || !isDate(b.end_date) || b.end_date < b.start_date) fail(400, 'Choose the first and the last day');
+  if (b.end_date < today()) fail(400, 'The last day is already past');
+  if (daysBetween(b.start_date, b.end_date) > 92) fail(400, 'Hand over for at most three months at a time');
+  if (await q1('SELECT 1 FROM delegations WHERE from_id=$1 AND cancelled_at IS NULL AND start_date <= $3 AND end_date >= $2', [from.id, b.start_date, b.end_date]))
+    fail(400, 'There is already a stand-in for some of these days. End that one first.');
+  const g = await q1('INSERT INTO delegations (from_id, to_id, start_date, end_date, reason, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
+    [from.id, to.id, b.start_date, b.end_date, typeof b.reason === 'string' ? b.reason.trim() || null : null, req.user.id]);
+  await audit(req.user, 'create', 'delegation', g.id, null, g);
+  await notify(to.id, `You decide requests for ${from.full_name}`, `From ${b.start_date} to ${b.end_date}, leave, permission, correction and overtime requests that ${from.full_name} would decide also come to you.`, { link: '/approvals' });
+  if (from.id !== req.user.id) await notify(from.id, `${to.full_name} stands in for you`, `From ${b.start_date} to ${b.end_date}, set by ${req.user.full_name}.`, { link: '/approvals' });
+  res.json(g);
+}));
+api.post('/delegations/:id/cancel', wrap(async (req, res) => {
+  const g = await q1('SELECT * FROM delegations WHERE id=$1 AND cancelled_at IS NULL', [req.params.id]);
+  if (!g) fail(404, 'Not found');
+  if (g.from_id !== req.user.id && !isHr(req.user)) fail(403, 'Only the person who handed over, or HR, can end this');
+  await q('UPDATE delegations SET cancelled_at = now() WHERE id=$1', [g.id]);
+  await audit(req.user, 'cancel', 'delegation', g.id, g);
+  await notify(g.to_id, 'You no longer stand in', `The hand-over from ${g.start_date} to ${g.end_date} was ended by ${req.user.full_name}.`, { link: '/approvals' });
+  res.json({ ok: true });
+}));
+
+// ---------- Documents for leave (FR-56) ----------
+// PDF, JPG or PNG, at most 5 MB each and 5 per request. The file type is checked from its first bytes, not its name.
+const FILE_TYPES = [
+  ['application/pdf', b => b.subarray(0, 5).toString('latin1') === '%PDF-'],
+  ['image/jpeg', b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff],
+  ['image/png', b => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))],
+];
+async function leaveForDocs(req, write) {
+  const r = await q1('SELECT * FROM leave_requests WHERE id=$1', [req.params.id]);
+  if (!r) fail(404, 'Leave request not found');
+  const own = r.employee_id === req.user.id;
+  if (write ? !(own || isHr(req.user)) : !(own || await canSee(req.user, r.employee_id) || await canDecide(req.user, r.employee_id))) fail(403, 'Not allowed');
+  return r;
+}
+api.post('/leave/requests/:id/attachments', wrap(async (req, res) => {
+  const r = await leaveForDocs(req, true);
+  if (!['pending', 'approved'].includes(r.status)) fail(400, 'This request is closed, so nothing can be added to it');
+  const name = String(req.body.name || '').trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 120);
+  if (!name) fail(400, 'The file needs a name');
+  if (typeof req.body.data !== 'string' || !/^[A-Za-z0-9+/=\s]+$/.test(req.body.data)) fail(400, 'The file could not be read');
+  const buf = Buffer.from(req.body.data, 'base64');
+  if (!buf.length) fail(400, 'The file is empty');
+  if (buf.length > 5 * 1024 * 1024) fail(400, 'The file is larger than 5 MB. Take a smaller photo or scan.');
+  const type = FILE_TYPES.find(([, is]) => is(buf));
+  if (!type) fail(400, 'Only PDF, JPG and PNG files are accepted');
+  if ((await q1('SELECT count(*)::int AS n FROM leave_attachments WHERE leave_request_id=$1', [r.id])).n >= 5) fail(400, 'A request can hold at most 5 documents');
+  const f = await q1('INSERT INTO leave_attachments (leave_request_id, name, mime, size, data, uploaded_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, name, mime, size, created_at',
+    [r.id, name, type[0], buf.length, buf, req.user.id]);
+  await audit(req.user, 'attach', 'leave-request', r.id, null, { file: f.id, name, size: buf.length });
+  res.json(f);
+}));
+api.get('/leave/requests/:id/attachments', wrap(async (req, res) => {
+  const r = await leaveForDocs(req, false);
+  res.json(await q('SELECT id, name, mime, size, created_at FROM leave_attachments WHERE leave_request_id=$1 ORDER BY id', [r.id]));
+}));
+api.get('/leave/requests/:id/attachments/:fileId', wrap(async (req, res) => {
+  const r = await leaveForDocs(req, false);
+  const f = await q1('SELECT * FROM leave_attachments WHERE id=$1 AND leave_request_id=$2', [req.params.fileId, r.id]);
+  if (!f) fail(404, 'Document not found');
+  // A medical paper is private: who opened it is recorded, except when it is the owner.
+  if (r.employee_id !== req.user.id) await audit(req.user, 'view-document', 'leave-request', r.id, null, { file: f.id, name: f.name });
+  res.setHeader('Content-Type', f.mime);
+  res.setHeader('Content-Disposition', `attachment; filename="${f.name.replace(/[^\w. -]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(f.name)}`);
+  res.end(f.data);
+}));
+api.delete('/leave/requests/:id/attachments/:fileId', wrap(async (req, res) => {
+  const r = await leaveForDocs(req, true);
+  if (!isHr(req.user) && r.status !== 'pending') fail(403, 'After a decision, only HR can remove a document');
+  const f = await q1('DELETE FROM leave_attachments WHERE id=$1 AND leave_request_id=$2 RETURNING id, name, size', [req.params.fileId, r.id]);
+  if (!f) fail(404, 'Document not found');
+  await audit(req.user, 'remove-document', 'leave-request', r.id, f);
+  res.json({ ok: true });
+}));
+
+// ---------- Bulk import of employees (FR-47) ----------
+// From a pasted table (CSV) or an Excel file. Always checked first; nothing is saved unless every line is right.
+const IMPORT_COLUMNS = ['employee_no', 'full_name', 'email', 'phone', 'role', 'department', 'hire_date', 'fingerprint_id', 'on_probation'];
+const HEADER_NAMES = { employee_id: 'employee_no', employee_no: 'employee_no', id: 'employee_no', name: 'full_name', full_name: 'full_name', email: 'email',
+  phone: 'phone', role: 'role', department: 'department', hire_date: 'hire_date', start_date: 'hire_date', date_started: 'hire_date',
+  fingerprint_id: 'fingerprint_id', fingerprint: 'fingerprint_id', on_probation: 'on_probation', probation: 'on_probation' };
+function parseTable(text) {
+  const lines = String(text).replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim());
+  if (!lines.length) return [];
+  const sep = [',', '\t', ';'].map(c => [c, lines[0].split(c).length]).sort((a, b) => b[1] - a[1])[0][0];
+  return lines.map(line => {
+    const cells = []; let cur = '', quoted = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (quoted) { if (c === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (c === '"') quoted = false; else cur += c; }
+      else if (c === '"' && !cur) quoted = true; else if (c === sep) { cells.push(cur); cur = ''; } else cur += c;
+    }
+    cells.push(cur);
+    return cells.map(c => c.trim());
+  });
+}
+async function readImport(body) {
+  if (typeof body.xlsx === 'string' && body.xlsx) {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(body.xlsx, 'base64')).catch(() => fail(400, 'The Excel file could not be read. Save it as .xlsx and try again.'));
+    const ws = wb.worksheets[0];
+    if (!ws) fail(400, 'The Excel file has no sheet');
+    const table = [];
+    ws.eachRow({ includeEmpty: false }, row => {
+      const cells = [];
+      for (let c = 1; c <= ws.columnCount; c++) { const v = row.getCell(c).value; cells.push(v instanceof Date ? v.toISOString().slice(0, 10) : String(row.getCell(c).text ?? '').trim()); }
+      if (cells.some(Boolean)) table.push(cells);
+    });
+    return table;
+  }
+  if (typeof body.csv === 'string' && body.csv.trim()) return parseTable(body.csv);
+  fail(400, 'Paste the table, or choose an Excel file');
+}
+async function checkImport(table, user) {
+  if (table.length < 2) fail(400, 'The table needs a first line with the column names, and at least one employee below it');
+  const head = table[0].map(h => HEADER_NAMES[h.toLowerCase().replace(/[^a-z]+/g, '_').replace(/^_|_$/g, '')] || null);
+  for (const need of ['employee_no', 'full_name']) if (!head.includes(need)) fail(400, `The first line must name the columns. "${need === 'employee_no' ? 'Employee ID' : 'Name'}" is missing. Download the template to see the form.`);
+  if (table.length - 1 > 500) fail(400, 'Import at most 500 employees at a time');
+  const depts = await q('SELECT id, name FROM departments'), have = await q('SELECT lower(employee_no) AS no, lower(email) AS email, fingerprint_id AS fp FROM employees');
+  const used = { no: new Set(have.map(h => h.no)), email: new Set(have.map(h => h.email).filter(Boolean)), fp: new Set(have.map(h => h.fp).filter(Boolean)) };
+  const seen = { no: new Set(), email: new Set(), fp: new Set() }, newDepts = new Map();   // lower-case name -> the first spelling used
+  const rows = table.slice(1).map((cells, i) => {
+    const r = { line: i + 2, errors: [] };
+    head.forEach((key, c) => { if (key) r[key] = cells[c] || ''; });
+    const err = t => r.errors.push(t);
+    if (!r.employee_no) err('Employee ID is missing'); if (!r.full_name) err('Name is missing');
+    r.role = (r.role || 'employee').toLowerCase();
+    if (!['employee', 'supervisor', 'hr', 'admin', 'management'].includes(r.role)) err(`Role "${r.role}" is not one of: employee, supervisor, hr, management, admin`);
+    else if (r.role === 'admin' && user.role !== 'admin') err('Only an administrator can add administrators');
+    if (r.hire_date) {
+      const m = /^(\d{1,2})[/.](\d{1,2})[/.](\d{4})$/.exec(r.hire_date);   // 05/01/2026 = 5 January 2026
+      if (m) r.hire_date = `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+      if (!isDate(r.hire_date)) err(`Start date "${r.hire_date}" is not a date. Write it as 2026-01-05`);
+      else if (r.hire_date > addDays(today(), 366)) err('The start date is more than a year ahead');
+    }
+    if (r.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(r.email)) err(`Email "${r.email}" is not valid`);
+    const p = (r.on_probation || '').toLowerCase();
+    if (p && !['yes', 'no', 'true', 'false', 'y', 'n', '1', '0'].includes(p)) err('On probation must be yes or no');
+    r.on_probation = !['no', 'false', 'n', '0'].includes(p);
+    for (const [kind, value, label] of [['no', r.employee_no?.toLowerCase(), 'Employee ID'], ['email', r.email?.toLowerCase(), 'Email'], ['fp', r.fingerprint_id, 'Fingerprint ID']]) {
+      if (!value) continue;
+      if (used[kind].has(value)) err(`${label} ${kind === 'fp' ? r.fingerprint_id : kind === 'no' ? r.employee_no : r.email} is already used by an employee in the system`);
+      else if (seen[kind].has(value)) err(`${label} appears twice in this table`);
+      seen[kind].add(value);
+    }
+    if (r.department) {
+      const d = depts.find(x => x.name.toLowerCase() === r.department.toLowerCase());
+      if (d) { r.department_id = d.id; r.department = d.name; }
+      else { const key = r.department.toLowerCase(); if (!newDepts.has(key)) newDepts.set(key, r.department); r.department = newDepts.get(key); }
+    }
+    return r;
+  });
+  return { rows, valid: rows.filter(r => !r.errors.length).length, invalid: rows.filter(r => r.errors.length).length, new_departments: [...newDepts.values()] };
+}
+api.get('/employees/import-template.xlsx', HR, wrap(async (req, res) => {
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Employees');
+  ws.addRow(['Employee ID', 'Name', 'Email', 'Phone', 'Role', 'Department', 'Start date', 'Fingerprint ID', 'On probation']).font = { bold: true };
+  ws.addRow(['E101', 'Abebe Kebede', 'abebe@example.com', '0911000000', 'employee', 'Training', '2026-01-05', '101', 'yes']);
+  ws.addRow([]); ws.addRow(['Replace the example line with your employees. Only Employee ID and Name are required. Role is one of: employee, supervisor, hr, management. Dates are written year-month-day.']);
+  ws.columns.forEach((c, i) => { c.width = i === 1 || i === 2 ? 28 : 16; });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="employees_template.xlsx"');
+  await wb.xlsx.write(res); res.end();
+}));
+// Body: { csv | xlsx (base64), dry_run }. With dry_run the table is only checked.
+api.post('/employees/import', HR, wrap(async (req, res) => {
+  // The explanation line of the template is not an employee.
+  const table = (await readImport(req.body)).filter(cells => !/^Replace the example line/.test(cells[0] || ''));
+  const report = await checkImport(table, req.user);
+  if (req.body.dry_run) return res.json({ ...report, saved: false });
+  if (report.invalid) return res.status(400).json({ error: `${report.invalid} line${report.invalid === 1 ? ' has' : 's have'} a problem. Nothing was saved. Correct the table and try again.`, ...report, saved: false });
+  const ids = {};
+  for (const name of report.new_departments) ids[name.toLowerCase()] = (await q1('INSERT INTO departments (name) VALUES ($1) RETURNING id', [name])).id;
+  const created = [];
+  for (const r of report.rows) {
+    const made = await createEmployee({ ...r, department_id: r.department_id || ids[r.department?.toLowerCase()] || null, hire_date: r.hire_date || null }, req.user);
+    created.push({ employee_no: r.employee_no, full_name: r.full_name, temp_password: made.temp_password });
+  }
+  await audit(req.user, 'import', 'employees', null, null, { count: created.length, new_departments: report.new_departments });
+  res.json({ ...report, saved: true, created });
+}));
 
 // Unknown API addresses answer in JSON, never with the web page.
 api.use((req, res) => res.status(404).json({ error: `The server does not have ${req.method} /api${req.path}. If the system was just updated, restart the server.` }));

@@ -1,6 +1,7 @@
 // Attendance rules: turns raw fingerprint punches into one attendance record per employee per day.
 import { q, q1, getSettings } from './db.js';
-import { local, toUTC, weekdayOf, addDays, today } from './util.js';
+import { local, toUTC, weekdayOf, addDays, today, notify } from './util.js';
+import { isClosed, monthName } from './locks.js';
 
 // The schedule row for an employee on a date, or null when it is not a working day for them.
 // An employee with any personal days (part-time staff) uses only those days.
@@ -37,23 +38,57 @@ export function computeRecord({ inAt, outAt, sched, holiday, leave, dayOver, s }
   return r;
 }
 
+// The hours expected on one day, after a half-day leave and any approved permission:
+// leave in the morning moves the start to the end of the break, leave in the afternoon moves the end
+// to the start of the break (the middle of the day when there is no break). A permission that touches
+// the start or the end of the day moves it; one in the middle of the day changes nothing here.
+export function expectedHours(sched, { half = null, perms = [] } = {}) {
+  if (!sched) return null;
+  let start = sched.start_min, end = sched.end_min;
+  const middle = Math.round((start + end) / 2);
+  if (half === 'am') start = sched.break_end ?? middle;
+  if (half === 'pm') end = sched.break_start ?? middle;
+  for (const p of [...perms].sort((x, y) => x.from_min - y.from_min)) if (p.from_min <= start && p.to_min > start) start = Math.min(p.to_min, end);
+  for (const p of [...perms].sort((x, y) => y.to_min - x.to_min)) if (p.to_min >= end && p.from_min < end) end = Math.max(p.from_min, start);
+  return { ...sched, start_min: start, end_min: end };
+}
+// Everything about one person's day that the rules need, in one place.
+export async function dayContext(empId, date) {
+  const base = await scheduleFor(empId, date);
+  const leave = await q1(`SELECT half FROM leave_requests WHERE employee_id=$1 AND status='approved'
+                          AND start_date <= $2 AND end_date >= $2 ORDER BY half NULLS FIRST LIMIT 1`, [empId, date]);
+  const perms = await q("SELECT from_min, to_min FROM permissions WHERE employee_id=$1 AND date=$2 AND status='approved'", [empId, date]);
+  const half = leave?.half || null;
+  return { base, sched: expectedHours(base, { half, perms }), fullLeave: !!leave && !half, half,
+    leavePart: half && base ? 0.5 : 0, excused: perms.reduce((n, p) => n + (p.to_min - p.from_min), 0),
+    holiday: !!(await q1('SELECT 1 FROM holidays WHERE date=$1', [date])) };
+}
+// Overtime counts for pay only when approved. A decision stays while the minutes stay the same;
+// if the day is recalculated to a different amount, it is asked again.
+export function overtimeFields(old, minutes, s) {
+  if (!(minutes > 0)) return { overtime_status: null, overtime_ok_min: 0, overtime_by: null, overtime_note: null };
+  if (s.overtime_needs_approval !== 'true') return { overtime_status: 'approved', overtime_ok_min: minutes, overtime_by: null, overtime_note: null };
+  if (old && old.overtime_min === minutes && ['approved', 'rejected'].includes(old.overtime_status))
+    return { overtime_status: old.overtime_status, overtime_ok_min: old.overtime_ok_min, overtime_by: old.overtime_by, overtime_note: old.overtime_note };
+  return { overtime_status: 'pending', overtime_ok_min: 0, overtime_by: null, overtime_note: null };
+}
+
 export async function processDay(empId, date, s) {
   s = s || await getSettings();
   const emp = await q1('SELECT id, hire_date, active, left_on, track_attendance FROM employees WHERE id=$1', [empId]);
   if (!emp) return null;
   const existing = await q1('SELECT * FROM attendance WHERE employee_id=$1 AND date=$2', [empId, date]);
   if (existing?.manual) return existing;           // HR edits are never overwritten
+  if (await isClosed(date)) return existing;       // a closed month never changes
   const nowL = local(new Date());
-  const sched = await scheduleFor(empId, date);
+  const ctx = await dayContext(empId, date), sched = ctx.sched;
   const rows = await q('SELECT punched_at, source FROM punches WHERE employee_id=$1 AND punched_at >= $2 AND punched_at < $3 ORDER BY punched_at',
     [empId, toUTC(date, 0), toUTC(date, 1440)]);
   // Ignore repeat punches: keep a punch only if it is far enough from the last kept one.
   const times = [];
   for (const { punched_at } of rows)
     if (!times.length || punched_at - times.at(-1) >= +s.dedupe_min * 60000) times.push(punched_at);
-  const holiday = !!(await q1('SELECT 1 FROM holidays WHERE date=$1', [date]));
-  const leave = !!(await q1(`SELECT 1 FROM leave_requests WHERE employee_id=$1 AND status='approved'
-                             AND start_date <= $2 AND end_date >= $2`, [empId, date]));
+  const { holiday, fullLeave: leave } = ctx;
   const dayOver = date < nowL.date || (date === nowL.date && nowL.min >= (sched ? sched.end_min : 1440));
 
   let r;
@@ -72,11 +107,15 @@ export async function processDay(empId, date, s) {
     if (!status) { if (existing) await q('DELETE FROM attendance WHERE id=$1', [existing.id]); return null; }
     r = { check_in: null, check_out: null, status, late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0, flag: null };
   }
-  return q1(`INSERT INTO attendance (employee_id, date, check_in, check_out, status, late_min, early_min, worked_min, overtime_min, flag)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+  const part = r.status === 'leave' || r.status === 'holiday' ? 0 : ctx.leavePart, ot = overtimeFields(existing, r.overtime_min, s);
+  return q1(`INSERT INTO attendance (employee_id, date, check_in, check_out, status, late_min, early_min, worked_min, overtime_min, flag,
+                 leave_part, excused_min, overtime_status, overtime_ok_min, overtime_by, overtime_note)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
              ON CONFLICT (employee_id, date) DO UPDATE SET check_in=$3, check_out=$4, status=$5, late_min=$6,
-               early_min=$7, worked_min=$8, overtime_min=$9, flag=$10 RETURNING *`,
-    [empId, date, r.check_in, r.check_out, r.status, r.late_min, r.early_min, r.worked_min, r.overtime_min, r.flag]);
+               early_min=$7, worked_min=$8, overtime_min=$9, flag=$10, leave_part=$11, excused_min=$12,
+               overtime_status=$13, overtime_ok_min=$14, overtime_by=$15, overtime_note=$16 RETURNING *`,
+    [empId, date, r.check_in, r.check_out, r.status, r.late_min, r.early_min, r.worked_min, r.overtime_min, r.flag,
+     part, ctx.excused, ot.overtime_status, ot.overtime_ok_min, ot.overtime_by, ot.overtime_note]);
 }
 
 export async function processRange(from, to, empIds) {
@@ -90,7 +129,7 @@ export async function processRange(from, to, empIds) {
 // Store punches (skipping exact duplicates), link them to employees, and recalculate the affected days.
 export async function ingestPunches(list, { deviceId = null, source = 'device', note = null } = {}) {
   let saved = 0, unknown = 0;
-  const touched = new Set();
+  const touched = new Set(), late = new Set();
   for (const p of list) {
     if (!p.fingerprint_id || !(p.at instanceof Date) || isNaN(p.at)) continue;
     const emp = await q1('SELECT id FROM employees WHERE fingerprint_id=$1', [String(p.fingerprint_id)]);
@@ -100,15 +139,23 @@ export async function ingestPunches(list, { deviceId = null, source = 'device', 
     if (!row) continue;
     saved++;
     if (emp) touched.add(emp.id + '|' + local(p.at).date); else unknown++;
+    if (emp && await isClosed(local(p.at).date)) late.add(local(p.at).date.slice(0, 7));
   }
   const s = await getSettings();
   for (const key of touched) { const [id, date] = key.split('|'); await processDay(+id, date, s); }
+  // Punches that arrive for a month already closed are kept, but the closed figures do not move. HR is told once a day.
+  for (const m of late)
+    for (const h of await q("SELECT id FROM employees WHERE role IN ('hr', 'admin') AND active"))
+      await notify(h.id, 'Punches arrived for a closed month', `New punches dated in ${monthName(m)} arrived after the month was closed. They are stored, but the closed figures have not changed. To include them, an administrator reopens the month and closes it again.`,
+        { key: `late-punch-${m}-${today()}`, link: '/months' });
   if (deviceId) await q('UPDATE devices SET last_sync_at = now() WHERE id=$1', [deviceId]);
   return { received: list.length, saved, unknown };
 }
 
 // Working days in a range for one employee (their scheduled days, minus holidays).
-export async function countLeaveDays(empId, start, end, calendarDays) {
+export async function countLeaveDays(empId, start, end, calendarDays, half = null) {
+  // A half day is half of one working day, whatever the kind of leave.
+  if (half) return (await scheduleFor(empId, start)) && !(await q1('SELECT 1 FROM holidays WHERE date=$1', [start])) ? 0.5 : 0;
   let n = 0;
   for (let d = start; d <= end; d = addDays(d, 1)) {
     if (calendarDays) { n++; continue; }

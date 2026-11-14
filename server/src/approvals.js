@@ -6,7 +6,9 @@
 //   3. Nobody decides for themselves. A supervisor's own requests, and those of people in a
 //      department without a supervisor, go to HR.
 //   4. Requests from HR officers and administrators go to management and to the other HR people.
-//   5. If that leaves nobody, management decides. If there is still nobody, the request is refused
+//   5. An approver who has handed over to a stand-in for today is joined by that person (delegation).
+//      Both can decide, so nothing waits if the approver comes back early.
+//   6. If that leaves nobody, management decides. If there is still nobody, the request is refused
 //      when it is sent, with the reason, instead of waiting for ever.
 import { q, q1 } from './db.js';
 import { today, isHr } from './util.js';
@@ -27,7 +29,14 @@ export async function approversOf(empId) {
   else if (senior) { list = [...management, ...hr]; via = 'senior'; }
   else { list = hr; via = 'hr'; }
   if (!list.length) { list = management; via = 'management'; }
-  return { list: list.map(({ id, full_name }) => ({ id, full_name })), via: list.length ? via : 'none' };
+  list = list.map(({ id, full_name }) => ({ id, full_name }));
+  if (list.length) {
+    const standIns = await q(`SELECT t.id, t.full_name, f.full_name AS for_name FROM delegations g JOIN employees t ON t.id = g.to_id AND t.active
+      JOIN employees f ON f.id = g.from_id WHERE g.cancelled_at IS NULL AND g.start_date <= $1 AND g.end_date >= $1 AND g.from_id = ANY($2) ORDER BY g.id`,
+      [today(), list.map(x => x.id)]);
+    for (const x of standIns) if (x.id !== e.id && !list.some(y => y.id === x.id)) list.push({ id: x.id, full_name: x.full_name, standing_in_for: x.for_name });
+  }
+  return { list, via: list.length ? via : 'none' };
 }
 
 // May this user decide a request from this employee? HR always can, except for their own.

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { ImportEmployees } from './Hr.jsx';
 import { api, useLoad, usePrefs, Page, Drawer, Tabs, Avatar, Chip, Icon, PasswordInput, Field, ErrorNote, Empty, useAction, minToHHMM, todayISO, WEEKDAYS } from '../lib.jsx';
 import { LeaveForm } from './Mine.jsx';
 
@@ -299,6 +300,7 @@ export default function Employees({ user }) {
   const [find, setFind] = useState('');
   const [group, setGroup] = useState('active');
   const [openId, setOpenId] = useState(undefined);    // undefined = closed, null = new, number = existing
+  const [importing, setImporting] = useState(false);
   // A notification can open a person directly: /employees?open=12
   useEffect(() => { const id = +params.get('open'); if (id) { setOpenId(id); setParams({}, { replace: true }); } }, [params]);
   const k = { alert: +(rules?.probation_alert_days ?? 14), absent: +(rules?.absence_alert_days || 0) || Infinity };
@@ -307,7 +309,7 @@ export default function Employees({ user }) {
   const shown = rows?.filter(r => GROUPS[group].test(r, k) && (r.full_name + r.employee_no + (r.department || '')).toLowerCase().includes(find.toLowerCase()));
   return (
     <Page wide title={t('Employees')} hint={rows ? `${counts.active} ${counts.active === 1 ? 'person' : 'people'} working here, ${counts.probation} on probation. Choose a person to change their details, employment, working days, leave or password.` : undefined}
-      actions={<><button className="primary" onClick={() => setOpenId(null)}><Icon name="plus" />Add an employee</button></>}>
+      actions={<><button onClick={() => setImporting(true)}><Icon name="users" />Add many</button><button className="primary" onClick={() => setOpenId(null)}><Icon name="plus" />Add an employee</button></>}>
       <div className="filters" role="tablist">
         {Object.entries(GROUPS).map(([key, g]) => <button key={key} role="tab" aria-selected={group === key} className={(group === key ? 'on' : '') + (key === 'attention' && counts.attention ? ' alert' : '')}
           onClick={() => setGroup(key)}>{g.label} <span className="n">{counts[key]}</span></button>)}
@@ -337,6 +339,7 @@ export default function Employees({ user }) {
           })}
         </ul>
       ) : rows && <Empty>{find ? 'Nobody matches that search.' : rows.length ? `Nobody in “${GROUPS[group].label}”.` : 'No employees yet. Add the first one.'}</Empty>}
+      {importing && <ImportEmployees onClose={() => setImporting(false)} onDone={reload} />}
       {openId !== undefined && (open || openId === null) && <EmployeePanel key={openId ?? 'new'} emp={open} setup={setup} user={user} rules={rules} onClose={() => setOpenId(undefined)} onChanged={reload} />}
     </Page>
   );

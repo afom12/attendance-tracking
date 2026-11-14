@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useLoad, usePrefs, Page, Empty, Icon, hours, todayISO, getToken } from '../lib.jsx';
+import { useLoad, usePrefs, Page, Empty, Icon, hours, todayISO } from '../lib.jsx';
 
 const monthRange = offset => {
   const [y, m] = todayISO().split('-').map(Number);
@@ -19,7 +19,7 @@ function LeaveBalances({ onSwitch }) {
   const types = data?.types.filter(x => !annualOnly || x.is_annual) || [];
   return (
     <Page wide title="Leave balances" hint={`${year}. Days taken and days left for each person. ${annualOnly ? 'Showing annual leave; choose All leave types for the rest.' : ''}`}
-      actions={<><button onClick={onSwitch}>Attendance report</button><a className="button primary" href={`/api/reports/leave.xlsx?${qs}&token=${getToken()}`}><Icon name="download" />Download Excel</a></>}>
+      actions={<><button onClick={onSwitch}>Attendance report</button><a className="button primary" href={`/api/reports/leave.xlsx?${qs}`}><Icon name="download" />Download Excel</a></>}>
       <div className="filters">
         <button className={annualOnly ? 'on' : ''} onClick={() => setAnnualOnly(true)}>Annual leave</button>
         <button className={!annualOnly ? 'on' : ''} onClick={() => setAnnualOnly(false)}>All leave types</button>
@@ -57,7 +57,7 @@ function AttendanceReport({ onSwitch }) {
   const open = rows?.reduce((n, r) => n + r.open_exceptions, 0) || 0;
   return (
     <Page wide title={t('Reports')} hint={`${fmtDate(from)} to ${fmtDate(to)}. The Excel file adds late minutes, half days and unpaid leave for payroll.`}
-      actions={<><button onClick={onSwitch}>Leave balances</button><a className="button primary" href={`/api/reports/monthly.xlsx?${qs}&token=${getToken()}`}><Icon name="download" />Download Excel</a></>}>
+      actions={<><button onClick={onSwitch}>Leave balances</button><a className="button primary" href={`/api/reports/monthly.xlsx?${qs}`}><Icon name="download" />Download Excel</a></>}>
       <div className="filters">
         <button className={period === 'this' ? 'on' : ''} onClick={() => setPeriod('this')}>This month</button>
         <button className={period === 'last' ? 'on' : ''} onClick={() => setPeriod('last')}>Last month</button>

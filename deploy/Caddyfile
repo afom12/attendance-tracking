@@ -1,0 +1,29 @@
+# HTTPS in front of the attendance server, with Caddy (https://caddyserver.com).
+# Caddy gets and renews the certificate by itself. What you need:
+#   1. A name that points to this computer (replace attendance.example.com below).
+#   2. Ports 80 and 443 open to the internet.
+#   3. In server/.env:  NODE_ENV=production   TRUST_PROXY=1   HOST=127.0.0.1
+# Start it with:  caddy run --config deploy/Caddyfile
+#
+# Inside an office network with no public name, use:  attendance.office.lan { tls internal ... }
+# and install Caddy's root certificate on the office computers.
+
+attendance.example.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:4000
+}
+
+# Plain HTTP is sent on to HTTPS by Caddy automatically.
+# ONLY if the fingerprint reader cannot use HTTPS: remove the "#" marks below. The reader's
+# addresses are then also accepted over plain HTTP, and everything else is still sent to HTTPS.
+# The reader's key travels unprotected in that case, so do this only on a network you trust.
+#
+# http://attendance.example.com {
+# 	@reader path /hik/* /iclock/*
+# 	handle @reader {
+# 		reverse_proxy 127.0.0.1:4000
+# 	}
+# 	handle {
+# 		redir https://{host}{uri} permanent
+# 	}
+# }

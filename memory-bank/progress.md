@@ -24,12 +24,40 @@
   - Leave rules: no annual leave on probation (setting), first-year pro-rata (setting), carry-over cap (setting), no requests across two years, HR-recorded leave is approved at once, rejecting needs a reason, one pending correction per day, HR cannot edit own attendance.
   - Approver sees balance after the request, who else is away, days waiting; requests waiting > `approval_reminder_days` are chased once and HR is told.
 
+- 2026-11-14: Phase 1, production security (219 checks pass: smoke 126, security 75, backup 18; run with `npm test` in server/):
+  - Test runner server/test/run.js: each test file gets a fresh `attendance_smoketest` database and server.
+  - server/src/config.js: environment checked at start; `NODE_ENV=production` refuses a weak `JWT_SECRET` / missing `DATABASE_URL`; no secret in source.
+  - server/src/security.js: helmet headers + CSP, rate limits (NFR-08: login, unknown reader keys, API ceiling), HttpOnly SameSite=Strict session cookie, origin check, body/ID validation, database errors mapped to 400.
+  - Sessions: `employees.token_version`; password change or HR reset ends old sessions; `?token=` in the address removed (Excel links use the cookie); `POST /auth/logout`.
+  - Login: same answer and timing for unknown IDs, failed logins + lockouts audited with IP, admins notified of a lock. HR can no longer reset an administrator's password.
+  - Audit: `denied`, `login-failed`, `account-locked`, `rate-limited`, `backup`; old values for department, shift, leave type, device; `audit_log` is append-only (trigger).
+  - Backups (NFR-05) server/src/backup.js: daily pg_dump to `BACKUP_DIR`, 30 days kept, weekly restore test into a temporary database, Settings > Backups, `npm run backup` / `backup:verify`.
+  - HTTPS: deploy/Caddyfile, `TRUST_PROXY`, `HOST`; all settings in server/.env.example.
+
+- 2026-11-14: Phase 2, reader reliability (282 checks pass: smoke 126, security 75, backup 18, devices 63). All reader tests are SIMULATED.
+  - server/src/devices.js: `parseHik` (multipart/JSON/XML, picture parts skipped), `parseDeviceTime` (no zone = EAT), `checkTime` (future > `device_clock_tolerance_min`, older than `device_max_age_days` refused and logged with the punch), `receive`, `contact`, `stateOf` (online / idle / offline / never), `devicesHealth`, `deviceAlerts` (FR-49, in `runAlerts`).
+  - Schema: `devices` health columns (kind, last_punch_at, last_heartbeat_at, status, offline_since, last_ip, last_payload, last_error), table `device_log` (60 days).
+  - API: `GET /devices` returns health; `GET /devices/:id/log`; push answers now include `duplicates`, `refused`, `invalid`.
+  - UI: Settings > Fingerprint readers is a health screen (cards, log, last message, 30 s refresh); dashboard reader panel uses the same states.
+
+- 2026-11-14: Phase 3, HR workflow (437 checks pass: smoke 126, security 75, backup 18, devices 63, hr 155):
+  - Month close FR-64: table `months` (payroll snapshot in `payroll` jsonb), server/src/locks.js (`isClosed`, `assertOpen`, in-process cache), server/src/months.js (`monthChecks`, `closeMonth`, `reopenMonth` admin-only, `payrollRows`, `payrollWorkbook`). `processDay` and every write path refuse closed months. UI: client/src/pages/Months.jsx (`/months`).
+  - Engine: `expectedHours`, `dayContext`, `overtimeFields` in engine.js; `attendance.leave_part`, `excused_min`, `overtime_status`, `overtime_ok_min`.
+  - Half-day leave (`leave_requests.half` am/pm, 0.5 day); permissions (table `permissions`, `/permissions`, `permission_max_hours`); overtime approval FR-51 (`/overtime`, `overtime_needs_approval`); delegation (table `delegations`, approvals.js adds stand-ins to `approversOf`); leave documents FR-56 (table `leave_attachments`, bytea, type from magic bytes, HR waiver in `document_waived`); bulk exceptions FR-59 (`POST /attendance/exceptions/bulk`); bulk import FR-47 (`POST /employees/import`, dry run, template); Ethiopian holidays (server/src/holidays.js, `POST /holidays/preload`).
+  - UI for all of it in client/src/pages/Hr.jsx, used by Mine.jsx, Team.jsx, Employees.jsx, Settings.jsx.
+  - Fixed: `isDate` accepted days that do not exist (30 February).
+
 **Not started / backlog**
 
-- Still missing for a "full" system (not built): half-day leave, attachments for sick/maternity, overtime approval, month close/payroll lock (FR-64), delegation while an approver is away for long, public-holiday import.
-
-- SRS section 11 order: NFR-08 rate limiting, FR-60 HR start page, FR-59 bulk exceptions, FR-49 reader alert, FR-64 month close (needs table), FR-51, FR-63, FR-24, FR-56, FR-57, FR-38, FR-47, NFR-13.
+- Left from SRS section 11: FR-60 HR start page, FR-63, FR-24, FR-57, FR-38 (email/Telegram), NFR-13 (full Amharic). FR-38 and NFR-13 are in Phase 4.
+- Shifts that run past midnight are not supported (a working day must end after it starts, and punches are grouped by calendar day).
 
 **Known issues**
 
-- Hikvision endpoint not tested on real hardware.
+- Hikvision endpoint not tested on real hardware. Reader model unknown. The heartbeat shape and whether the model re-sends stored punches after an outage are assumptions until seen on the device ("Show last message" shows the real shape).
+- Payroll file lists recorded figures only; pay rules for half days, late minutes and permissions are not applied (HR to confirm policy).
+- Month closing is not forced to be in order (an earlier month can stay open while a later one is closed).
+- Muslim holidays (Eid al-Fitr, Eid al-Adha, Mawlid) are never calculated; HR adds them when announced.
+- `npm audit`: 2 moderate (uuid inside exceljs); the fix is a breaking exceljs downgrade, left alone.
+- Rate-limit counters are in memory: they reset on restart and are per server process (fine for one server).
+- HTTPS and backups are built and tested locally but not yet switched on anywhere: needs the real host, a domain name, and `BACKUP_DIR`.
