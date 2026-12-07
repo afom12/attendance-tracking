@@ -236,8 +236,8 @@ r = await call('POST', `/api/leave/requests/${sickReq}/decide`, { approve: true,
 check('it cannot be approved without the document (a supervisor cannot waive it)', r.status === 400 && /needs a document/.test(r.error), r);
 check('a program disguised as a PDF is refused', (await upload(sickReq, 'certificate.pdf', Buffer.from('MZ\u0090\u0000 this is a program'))).status === 400, null);
 check('an empty file is refused', (await upload(sickReq, 'empty.pdf', Buffer.alloc(0))).status === 400, null);
-r = await upload(sickReq, 'big.pdf', Buffer.concat([Buffer.from('%PDF-1.4'), Buffer.alloc(5.2 * 1024 * 1024, 0x20)]));
-check('a file over 5 MB is refused, with advice', r.status === 400 && /5 MB/.test(r.error), r);
+r = await upload(sickReq, 'big.pdf', Buffer.concat([Buffer.from('%PDF-1.4'), Buffer.alloc(3.2 * 1024 * 1024, 0x20)]));
+check('a file over 3 MB is refused, with advice', r.status === 400 && /3 MB/.test(r.error), r);
 check('someone else cannot add a document to the request', (await upload(sickReq, 'x.pdf', pdf, saraTk)).status === 403, null);
 r = await upload(sickReq, 'medical/certificate:2026.pdf', pdf);
 const fileId = r.id;

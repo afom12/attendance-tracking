@@ -1295,7 +1295,7 @@ api.post('/delegations/:id/cancel', wrap(async (req, res) => {
 }));
 
 // ---------- Documents for leave (FR-56) ----------
-// PDF, JPG or PNG, at most 5 MB each and 5 per request. The file type is checked from its first bytes, not its name.
+// PDF, JPG or PNG, at most 3 MB each and 5 per request (Vercel accepts at most 4.5 MB per request). The file type is checked from its first bytes, not its name.
 const FILE_TYPES = [
   ['application/pdf', b => b.subarray(0, 5).toString('latin1') === '%PDF-'],
   ['image/jpeg', b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff],
@@ -1316,7 +1316,7 @@ api.post('/leave/requests/:id/attachments', wrap(async (req, res) => {
   if (typeof req.body.data !== 'string' || !/^[A-Za-z0-9+/=\s]+$/.test(req.body.data)) fail(400, 'The file could not be read');
   const buf = Buffer.from(req.body.data, 'base64');
   if (!buf.length) fail(400, 'The file is empty');
-  if (buf.length > 5 * 1024 * 1024) fail(400, 'The file is larger than 5 MB. Take a smaller photo or scan.');
+  if (buf.length > 3 * 1024 * 1024) fail(400, 'The file is larger than 3 MB. Take a smaller photo or scan.');
   const type = FILE_TYPES.find(([, is]) => is(buf));
   if (!type) fail(400, 'Only PDF, JPG and PNG files are accepted');
   if ((await q1('SELECT count(*)::int AS n FROM leave_attachments WHERE leave_request_id=$1', [r.id])).n >= 5) fail(400, 'A request can hold at most 5 documents');

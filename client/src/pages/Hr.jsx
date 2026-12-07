@@ -55,7 +55,7 @@ export function Documents({ request, canAdd, canRemove, onChange }) {
   const add = e => {
     const file = e.target.files[0]; e.target.value = '';
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) return act.setError('The file is larger than 5 MB. Take a smaller photo or scan.');
+    if (file.size > 3 * 1024 * 1024) return act.setError('The file is larger than 3 MB. Take a smaller photo or scan.');
     act.run(async () => { await api('/leave/requests/' + request.id + '/attachments', { method: 'POST', body: { name: file.name, data: await fileToBase64(file) } }); changed(); });
   };
   const remove = f => act.run(async () => { await api('/leave/requests/' + request.id + '/attachments/' + f.id, { method: 'DELETE' }); changed(); });
@@ -66,7 +66,7 @@ export function Documents({ request, canAdd, canRemove, onChange }) {
       {files && !files.length && !canAdd && <small>No document attached.</small>}
       {canAdd && (files?.length || 0) < 5 && <label className="button quiet doc-add"><Icon name="plus" />{act.busy ? 'Sending…' : 'Add a document'}
         <input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" onChange={add} disabled={act.busy} hidden /></label>}
-      {canAdd && <small>PDF, JPG or PNG, up to 5 MB.</small>}
+      {canAdd && <small>PDF, JPG or PNG, up to 3 MB.</small>}
       <ErrorNote>{act.error}</ErrorNote>
     </div>
   );

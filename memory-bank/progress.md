@@ -83,3 +83,7 @@
 - Fixes: phone check-ins excluded from the missing_in guess; duplicate punch at day-search boundary in reader fetch.
 - Break out / break in added (punch order + schedule break); long breaks reported; Excel columns. Schema applied on the live DB by the watching dev server.
 - 471 server checks pass; client builds. Browser check still to do. Past days not yet recalculated for breaks (44 would change).
+
+- Deployed on the office laptop (deploy/windows/*, README there). Verified: page loads at localhost, 192.168.1.7 and TradeEthiopia; login path reaches auth (401 for a wrong user); no config warnings. Not verified: a real login from another device, reboot autostart.
+
+- Vercel preparation done and checked locally: all tests pass, also with TZ=UTC; scratch e2e (api/index.mjs app, cron secret, relay with fake reader -> 2 punches arrive). Office server restarted on the new code (stop script fixed: stop-attendance.ps1).

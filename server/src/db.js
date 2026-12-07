@@ -43,6 +43,14 @@ export async function getSettings() {
 
 export async function initDb() {
   await pool.query(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+  // The code names the Ethiopian time zone itself, but anyone reading the data in SQL should see local
+  // times too. Hosted databases start on UTC; this makes Ethiopian time the database's default (new sessions).
+  const tz = await q1('SHOW timezone');
+  if (!['Africa/Addis_Ababa', 'Africa/Nairobi', 'EAT'].includes(tz?.TimeZone)) {
+    const db = (await q1('SELECT current_database() AS name')).name;
+    await q(`ALTER DATABASE "${db.replace(/"/g, '""')}" SET timezone TO 'Africa/Addis_Ababa'`)
+      .catch(e => console.warn('Could not set the database time zone:', e.message));
+  }
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS))
     await q('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT DO NOTHING', [k, v]);
   // Once, on upgrade: the built-in administrator is a login, not a person at work. Its empty days are removed.
