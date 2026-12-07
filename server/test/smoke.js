@@ -228,7 +228,8 @@ check('leave across two years is refused with the reason', r.status === 400 && /
 const sick = setup.leave_types.find(x => x.name === 'Sick');
 r = await call('POST', '/api/leave/requests', { employee_id: sara.id, leave_type_id: sick.id, start_date: addDays(nm, 21), end_date: addDays(nm, 22), reason: 'Clinic' });
 check('leave recorded by HR is approved at once', r.status === 'approved' && r.days === 2, r);
-r = await call('GET', `/api/leave/balances?employee_id=${sara.id}`);
+// Ask for the year the leave falls in (in December, three weeks ahead is already next year).
+r = await call('GET', `/api/leave/balances?employee_id=${sara.id}&year=${addDays(nm, 21).slice(0, 4)}`);
 check('recorded leave is taken from the balance', r.list.find(x => x.leave_type_id === sick.id).used === 2, r.list);
 
 // HR officers and administrators: management decides, with the other HR people

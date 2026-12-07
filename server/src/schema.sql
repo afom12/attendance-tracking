@@ -106,6 +106,26 @@ ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_payload text;
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_error text;
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_error_at timestamptz;
 UPDATE devices SET status = 'online' WHERE status = 'never' AND last_sync_at IS NOT NULL;
+-- Local network check: the reader's address on the office network, and whether this server can reach it.
+-- It is a second, independent sign: a reader can be switched on and reachable yet not sending (wrong
+-- HTTP Listening setting), or unreachable (power, cable, or this server moved to another network).
+-- reachable: null = not checked yet. unreachable_told: HR has been told about the current outage.
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS local_ip text;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS reachable boolean;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS reach_checked_at timestamptz;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS unreachable_since timestamptz;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS unreachable_told boolean NOT NULL DEFAULT false;
+-- Fetching punches from the reader (Hikvision ISAPI), the alternative to the reader sending them.
+-- pull_secret is the reader's password, encrypted (devices.js sealSecret); it is never sent to a browser.
+-- pull_from: the next fetch asks for events from this time (it moves forward after each good fetch).
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS pull_enabled boolean NOT NULL DEFAULT false;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS pull_user text;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS pull_secret text;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS pull_from timestamptz;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_pull_at timestamptz;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_pull_ok_at timestamptz;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_pull_error text;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS last_pull_saved int;
 -- What happened on each reader: connections, refused punches, messages that were not understood. Kept 60 days.
 CREATE TABLE IF NOT EXISTS device_log (
   id bigserial PRIMARY KEY, device_id int NOT NULL REFERENCES devices ON DELETE CASCADE,

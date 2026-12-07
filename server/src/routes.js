@@ -11,7 +11,7 @@ import { isMonth, listMonths, monthDetail, closeMonth, reopenMonth, payrollWorkb
 import { ethiopianHolidays, ANNOUNCED } from './holidays.js';
 import { ABSENT_STREAK } from './alerts.js';
 import { approversOf, canDecide, NO_APPROVER } from './approvals.js';
-import { receive, receiveHik, contact, devicesHealth } from './devices.js';
+import { receive, receiveHik, contact, devicesHealth, localIp, probe, recordReach, sealSecret, pullReader, readerPeople } from './devices.js';
 import { backupStatus, backupNow, verifyNow } from './backup.js';
 import { loginLimiter, passwordLimiter, refuseDevice, setSessionCookie, clearSessionCookie, cleanBody, idParam } from './security.js';
 
@@ -468,6 +468,53 @@ api.post('/devices', HR, wrap(async (req, res) => {
   await audit(req.user, 'create', 'device', r.id, null, { name: r.name, serial_no: r.serial_no });
   res.json(r);
 }));
+// The reader's address on the office network, for the every-minute local check. Empty switches the check off.
+api.put('/devices/:id/local-ip', HR, wrap(async (req, res) => {
+  const raw = String(req.body.local_ip ?? '').trim(), ip = raw ? localIp(raw) : null;
+  if (raw && !ip) fail(400, "Enter the reader's address on the office network, for example 192.168.100.44. Find it on the reader under Menu > Communication > Wired Network.");
+  const old = await q1('SELECT id, local_ip FROM devices WHERE id=$1', [req.params.id]);
+  if (!old) fail(404, 'Reader not found');
+  const d = await q1('UPDATE devices SET local_ip=$2, reachable=NULL, reach_checked_at=NULL, unreachable_since=NULL, unreachable_told=false WHERE id=$1 RETURNING *', [req.params.id, ip]);
+  await audit(req.user, 'update', 'device', d.id, { local_ip: old.local_ip }, { local_ip: ip });
+  // Check at once, so HR sees straight away whether the address is right.
+  res.json(ip ? await recordReach(d, await probe(ip)) : { reachable: null });
+}));
+api.post('/devices/:id/check', HR, wrap(async (req, res) => {
+  const d = await q1('SELECT * FROM devices WHERE id=$1', [req.params.id]);
+  if (!d) fail(404, 'Reader not found');
+  if (!d.local_ip) fail(400, "Enter the reader's address on the office network first.");
+  res.json(await recordReach(d, await probe(d.local_ip)));
+}));
+// Fetching punches from the reader: its web login, and whether to fetch automatically.
+// The password is write-only: it is stored encrypted and never sent back, nor written to the audit log.
+api.put('/devices/:id/pull', HR, wrap(async (req, res) => {
+  const old = await q1('SELECT * FROM devices WHERE id=$1', [req.params.id]);
+  if (!old) fail(404, 'Reader not found');
+  const user = String(req.body.user ?? old.pull_user ?? 'admin').trim(), password = req.body.password == null ? '' : String(req.body.password);
+  const enabled = req.body.enabled !== false;
+  if (!user || user.length > 64) fail(400, "Enter the reader's web login username (usually admin).");
+  if (password.length > 128) fail(400, 'That password is too long.');
+  if (enabled && !old.local_ip) fail(400, "Enter the reader's address on the office network first.");
+  if (enabled && !password && !old.pull_secret) fail(400, "Enter the reader's web login password.");
+  const d = await q1(`UPDATE devices SET pull_user=$2, pull_secret=COALESCE($3, pull_secret), pull_enabled=$4,
+      last_pull_error = CASE WHEN $3 IS NULL THEN last_pull_error END WHERE id=$1 RETURNING *`,
+    [old.id, user, password ? sealSecret(password) : null, enabled]);
+  await audit(req.user, 'update', 'device', d.id, { pull_user: old.pull_user, pull_enabled: old.pull_enabled },
+    { pull_user: user, pull_enabled: enabled, password_changed: !!password });
+  // Fetch at once, so HR sees straight away whether the login works.
+  res.json(enabled ? await pullReader(d) : { ok: true, stopped: true });
+}));
+// "Fetch now", optionally from a date (to collect older punches the reader still holds).
+api.post('/devices/:id/pull', HR, wrap(async (req, res) => {
+  const d = await q1('SELECT * FROM devices WHERE id=$1', [req.params.id]);
+  if (!d) fail(404, 'Reader not found');
+  if (!d.local_ip || !d.pull_secret) fail(400, "Enter the reader's address and web login first.");
+  const from = req.body?.from ? String(req.body.from) : null;
+  if (from && (!isDate(from) || from > today())) fail(400, 'Choose a date that is not in the future.');
+  const r = await pullReader(d, { from: from ? toUTC(from, 0) : undefined });
+  if (from) await audit(req.user, 'fetch', 'device', d.id, null, { from, saved: r.saved ?? 0 });
+  res.json(r);
+}));
 api.delete('/devices/:id', HR, wrap(async (req, res) => {
   await q('UPDATE punches SET device_id=NULL WHERE device_id=$1', [req.params.id]);
   const old = await q1('DELETE FROM devices WHERE id=$1 RETURNING id, name, serial_no, branch_id', [req.params.id]);
@@ -576,16 +623,25 @@ async function acceptRecord(user, id, note) {
   if (!a || !(await canSee(user, a.employee_id)) || a.employee_id === user.id) fail(403, 'Not allowed');
   if (!a.flag) fail(400, 'This day no longer needs a decision');
   if (a.flag === 'missing_out') fail(400, 'A missing check-out needs a time. Use Fix instead.');
+  if (a.flag === 'missing_in') fail(400, 'A missing check-in needs a time. Use Fix instead.');
   await assertOpen(a.date);
   const row = await q1('UPDATE attendance SET flag=NULL, manual=true, note=$2 WHERE id=$1 RETURNING *', [a.id, note || 'Accepted']);
   await audit(user, 'accept', 'attendance', a.id, a, row);
   return row;
 }
-// A forgotten check-out: record the person as leaving at the end of their working day.
+// A forgotten punch: use the working-day time for the missing one (the end of the day for a missing
+// check-out, the start of the day for a missing check-in). The recorded punch is kept as it is.
 async function scheduledOut(user, id, note) {
   const a = await q1('SELECT * FROM attendance WHERE id=$1', [id]);
   if (!a || !isHr(user) || a.employee_id === user.id) fail(403, 'Not allowed');
-  if (a.flag !== 'missing_out' || !a.check_in) fail(400, 'This day is not a missing check-out');
+  if (a.flag === 'missing_in' && a.check_out) {
+    const ctx = await dayContext(a.employee_id, a.date), outMin = local(a.check_out).min;
+    if (!ctx.sched) fail(400, 'It was not a working day for this person, so there is no start time to use. Fix it by hand.');
+    if (ctx.sched.start_min >= outMin) fail(400, 'They left before the start of the working day. Fix it by hand.');
+    return setManual(user, a.employee_id, a.date, { check_in: minToText(ctx.sched.start_min), check_out: minToText(outMin),
+      note: note || 'No check-in recorded: start of the working day used' }, 'bulk-fix');
+  }
+  if (a.flag !== 'missing_out' || !a.check_in) fail(400, 'This day is not a missing check-in or check-out');
   const ctx = await dayContext(a.employee_id, a.date), inMin = local(a.check_in).min;
   if (!ctx.sched) fail(400, 'It was not a working day for this person, so there is no end time to use. Fix it by hand.');
   if (ctx.sched.end_min <= inMin) fail(400, 'They arrived after the end of the working day. Fix it by hand.');
@@ -966,7 +1022,10 @@ api.get('/dashboard/team', REPORT, wrap(async (req, res) => {
   // Compare with the last earlier day that had anyone scheduled.
   const prevDate = (await q1(`SELECT max(a.date) AS d FROM attendance a JOIN employees e ON e.id = a.employee_id
     WHERE ${scope} AND a.date < $3 AND a.status <> 'holiday'`, [...p, to]))?.d;
-  const employees = (await q1(`SELECT count(*)::int AS n FROM employees e WHERE e.active AND ${scope}`, p)).n;
+  // Staff today: people who still work here, including anyone whose last day is today (their day is still
+  // expected, so it is in today's figures). The headline count and the department table use the same rule.
+  const STAFF = (alias, n = 3) => `${alias}.track_attendance AND (${alias}.active OR ${alias}.left_on >= $${n}::date)`;
+  const employees = (await q1(`SELECT count(*)::int AS n FROM employees e WHERE ${scope} AND ${STAFF('e')}`, [...p, to])).n;
 
   // Arrival times over the period, in 5-minute steps (East Africa Time).
   const arrivals = await q(`SELECT (EXTRACT(hour FROM a.check_in AT TIME ZONE 'Africa/Addis_Ababa') * 60
@@ -977,32 +1036,56 @@ api.get('/dashboard/team', REPORT, wrap(async (req, res) => {
   const start = (await q1('SELECT start_min FROM shift_days ORDER BY shift_id, weekday LIMIT 1'))?.start_min ?? 525;
 
   const departments = await q(`SELECT d.id, COALESCE(d.name, 'No department') AS name,
-      (SELECT count(*)::int FROM employees x WHERE x.active AND x.track_attendance AND x.department_id IS NOT DISTINCT FROM d.id) AS people, ${COUNTS}
+      (SELECT count(*)::int FROM employees x WHERE ${STAFF('x', 5)} AND x.department_id IS NOT DISTINCT FROM d.id) AS people, ${COUNTS}
     FROM attendance a JOIN employees e ON e.id = a.employee_id LEFT JOIN departments d ON d.id = e.department_id
-    WHERE ${scope} AND a.date BETWEEN $3 AND $4 GROUP BY d.id, d.name ORDER BY d.name NULLS LAST`, [...p, from, to]);
+    WHERE ${scope} AND a.date BETWEEN $3 AND $4 GROUP BY d.id, d.name ORDER BY d.name NULLS LAST`, [...p, from, to, to]);
   const lateLeaders = await q(`SELECT e.id, e.full_name, d.name AS department, count(*)::int AS times, COALESCE(sum(a.late_min), 0)::int AS minutes
     FROM attendance a JOIN employees e ON e.id = a.employee_id LEFT JOIN departments d ON d.id = e.department_id
     WHERE ${scope} AND e.active AND a.date BETWEEN $3 AND $4 AND a.status IN ${LATE}
     GROUP BY e.id, d.name ORDER BY times DESC, minutes DESC LIMIT 5`, [...p, from, to]);
-  const recent = await q(`SELECT pu.id, pu.punched_at, pu.source, e.id AS employee_id, e.full_name, d.name AS department, a.status
-    FROM punches pu JOIN employees e ON e.id = pu.employee_id LEFT JOIN departments d ON d.id = e.department_id
+  const recent = await q(`SELECT pu.id, pu.punched_at, pu.source, dv.name AS device, e.id AS employee_id, e.full_name, e.employee_no, d.name AS department, a.status
+    FROM punches pu JOIN employees e ON e.id = pu.employee_id LEFT JOIN departments d ON d.id = e.department_id LEFT JOIN devices dv ON dv.id = pu.device_id
     LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = $3
-    WHERE ${scope} AND pu.punched_at >= now() - interval '2 days' ORDER BY pu.punched_at DESC LIMIT 8`, [...p, to]);
+    WHERE ${scope} AND pu.punched_at >= now() - interval '2 days' ORDER BY pu.punched_at DESC LIMIT 10`, [...p, to]);
+
+  // Everyone's day today, for the table at the top of the dashboard. "source" is how the first punch arrived.
+  const todayRows = await q(`SELECT e.id AS employee_id, e.employee_no, e.full_name, d.name AS department,
+      a.id, a.check_in, a.check_out, a.worked_min, a.late_min, COALESCE(a.status, 'off') AS status, a.flag, COALESCE(a.manual, false) AS manual,
+      (SELECT pu.source FROM punches pu WHERE pu.employee_id = e.id AND pu.punched_at >= $4 AND pu.punched_at < $5 ORDER BY pu.punched_at LIMIT 1) AS source
+    FROM employees e LEFT JOIN departments d ON d.id = e.department_id LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = $3
+    WHERE ${scope} AND ${STAFF('e')} ORDER BY e.full_name`, [...p, to, toUTC(to, 0), toUTC(to, 1440)]);
+
+  // Attendance rate (arrived / expected) for two periods side by side. Extra days are not expected, so they are left out.
+  const rateOf = async (a, b) => ({ from: a, to: b, ...(await q1(`SELECT count(*) FILTER (WHERE a.status IN ('present','late','half_day'))::int AS arrived,
+      count(*) FILTER (WHERE a.status IN ('present','late','half_day','absent'))::int AS expected
+    FROM attendance a JOIN employees e ON e.id = a.employee_id WHERE ${scope} AND a.date BETWEEN $3 AND $4`, [...p, a, b])) });
+  const monthStart = to.slice(0, 8) + '01', lastMonthStart = addMonths(monthStart, -1);
+  const compare = {
+    week: await rateOf(addDays(to, -6), to), prev_week: await rateOf(addDays(to, -13), addDays(to, -7)),
+    month: await rateOf(monthStart, to), prev_month: await rateOf(lastMonthStart, addDays(lastMonthStart, daysBetween(monthStart, to))),
+  };
 
   const n = async (sql, extra = []) => (await q1(sql, [...p, ...extra])).n;
+  // The same 60-day window as the Exceptions page, so the numbers match what HR finds there.
+  const flagged = flag => n(`SELECT count(*)::int AS n FROM attendance a JOIN employees e ON e.id = a.employee_id
+      WHERE ${scope} AND a.date >= $3 AND ${flag ? 'a.flag = $4' : 'a.flag IS NOT NULL'}`, flag ? [addDays(to, -60), flag] : [addDays(to, -60)]);
+  const waiting = {}; for (const kind of Object.keys(WAITING)) waiting[kind] = (await waitingFor(req.user, kind)).length;
   const watch = {
-    missing_out: await n(`SELECT count(*)::int AS n FROM attendance a JOIN employees e ON e.id = a.employee_id
-      WHERE ${scope} AND a.flag IS NOT NULL AND a.date >= $3`, [addDays(to, -60)]),
+    exceptions: await flagged(null), missing_in: await flagged('missing_in'), missing_out: await flagged('missing_out'),
+    corrections: waiting.corrections, requests: waiting.leave + waiting.permissions + waiting.overtime,
     probation_due: await n(`SELECT count(*)::int AS n FROM employees e WHERE ${scope} AND e.active
       AND e.employment_status = 'probation' AND e.probation_end <= $3`, [addDays(to, +s.probation_alert_days)]),
     absent_streak: await n(`SELECT count(*)::int AS n FROM employees e WHERE ${scope} AND e.active AND ${ABSENT_STREAK('e')} >= $3`, [+s.absence_alert_days || 9999]),
-    approvals: await waitingCount(req.user),
+    approvals: waiting.leave + waiting.permissions + waiting.overtime + waiting.corrections,
   };
+  // A reader is a problem when it is not connected, or when fetching its punches is failing.
   const devices = isHr(req.user) || req.user.role === 'management'
-    ? (await devicesHealth()).map(d => ({ id: d.id, name: d.name, last_sync_at: d.last_sync_at, last_punch_at: d.last_punch_at, online: d.online, state: d.state, state_text: d.state_text, punches_today: d.punches_today }))
+    ? (await devicesHealth()).map(d => ({ id: d.id, name: d.name, last_sync_at: d.last_sync_at, last_punch_at: d.last_punch_at, online: d.online, state: d.state, state_text: d.state_text, punches_today: d.punches_today,
+        problem: d.state === 'offline' ? d.state_text : d.last_pull_error ? 'Fetching punches is failing' : null }))
     : [];
+  watch.devices = devices.filter(x => x.problem).length;
   res.json({ from, to, days, employees, today: await day(to), previous: prevDate ? { date: prevDate, ...(await day(prevDate)) } : null,
-    trend, arrivals, shift_start: start, grace_min: +s.grace_min, departments, late_leaders: lateLeaders, recent, watch, devices });
+    trend, arrivals, shift_start: start, grace_min: +s.grace_min, departments, late_leaders: lateLeaders, recent, watch, devices, today_rows: todayRows, compare });
 }));
 
 // One week, one row per person: the grid supervisors scan for patterns.
@@ -1379,6 +1462,67 @@ api.post('/employees/import', HR, wrap(async (req, res) => {
   }
   await audit(req.user, 'import', 'employees', null, null, { count: created.length, new_departments: report.new_departments });
   res.json({ ...report, saved: true, created });
+}));
+
+// ---------- People on a reader ----------
+// The reader already holds every person's number and name. HR adds them here in one step instead of typing:
+//   linked  an employee already has this fingerprint ID
+//   match   an employee with the same name has no fingerprint ID yet (suggested link)
+//   new     nobody here yet
+const sameName = s => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+async function peopleWithStatus(d) {
+  const people = await readerPeople(d);
+  const emps = await q('SELECT id, employee_no, full_name, fingerprint_id FROM employees');
+  const byFp = new Map(emps.filter(e => e.fingerprint_id).map(e => [e.fingerprint_id, e]));
+  return people.map(p => {
+    const linked = byFp.get(p.fingerprint_id);
+    if (linked) return { ...p, status: 'linked', employee_id: linked.id, employee_name: linked.full_name };
+    const match = p.name && emps.find(e => !e.fingerprint_id && sameName(e.full_name) === sameName(p.name));
+    if (match) return { ...p, status: 'match', employee_id: match.id, employee_name: match.full_name };
+    return { ...p, status: 'new' };
+  });
+}
+api.get('/devices/:id/people', HR, wrap(async (req, res) => {
+  const d = await q1('SELECT * FROM devices WHERE id=$1', [req.params.id]);
+  if (!d) fail(404, 'Reader not found');
+  res.json(await peopleWithStatus(d));
+}));
+// Body: { link: [fingerprint_id], create: [fingerprint_id], department_id?, on_probation? }.
+// Names and numbers are read from the reader again here, never taken from the request.
+api.post('/devices/:id/people', HR, wrap(async (req, res) => {
+  const d = await q1('SELECT * FROM devices WHERE id=$1', [req.params.id]);
+  if (!d) fail(404, 'Reader not found');
+  const want = k => new Set((Array.isArray(req.body[k]) ? req.body[k] : []).map(String));
+  const toLink = want('link'), toCreate = want('create');
+  if (!toLink.size && !toCreate.size) fail(400, 'Choose at least one person.');
+  const dept = req.body.department_id ? await q1('SELECT id, name FROM departments WHERE id=$1', [req.body.department_id]) : null;
+  if (req.body.department_id && !dept) fail(400, 'That department does not exist.');
+  const people = await peopleWithStatus(d);
+
+  const linked = [];
+  for (const p of people.filter(x => x.status === 'match' && toLink.has(x.fingerprint_id))) {
+    const e = await q1('UPDATE employees SET fingerprint_id=$2 WHERE id=$1 AND fingerprint_id IS NULL RETURNING id', [p.employee_id, p.fingerprint_id]);
+    if (!e) continue;
+    await linkPunches(e.id, p.fingerprint_id);
+    await audit(req.user, 'update', 'employee', e.id, { fingerprint_id: null }, { fingerprint_id: p.fingerprint_id, from_reader: d.id });
+    linked.push({ fingerprint_id: p.fingerprint_id, full_name: p.employee_name });
+  }
+
+  // New people go through the same checks as "Add many". Their login ID is their reader number.
+  const fresh = people.filter(x => x.status === 'new' && toCreate.has(x.fingerprint_id));
+  let created = [], report = null;
+  if (fresh.length) {
+    const table = [['Employee ID', 'Name', 'Fingerprint ID', 'Department', 'On probation'],
+      ...fresh.map(p => [p.fingerprint_id, p.name || `Reader person ${p.fingerprint_id}`, p.fingerprint_id, dept?.name || '', req.body.on_probation ? 'yes' : 'no'])];
+    report = await checkImport(table, req.user);
+    if (report.invalid) return res.status(400).json({ error: `${report.invalid} of these people cannot be added. Nothing new was added.`, ...report, linked });
+    for (const r of report.rows) {
+      const made = await createEmployee({ ...r, department_id: dept?.id || null, hire_date: null }, req.user);
+      created.push({ employee_no: r.employee_no, full_name: r.full_name, temp_password: made.temp_password });
+    }
+    await audit(req.user, 'import', 'employees', null, null, { count: created.length, from_reader: d.id });
+  }
+  res.json({ linked, created });
 }));
 
 // Unknown API addresses answer in JSON, never with the web page.

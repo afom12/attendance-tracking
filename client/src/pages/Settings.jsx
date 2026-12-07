@@ -208,7 +208,157 @@ function ReaderLog({ id }) {
   return <ul className="reader-log">{rows.map(l => <li key={l.id} className={'lv-' + l.level}>
     <span className="time">{fmtStamp(l.at)}</span><span>{l.message}{l.detail?.fingerprint_id && <small> Fingerprint ID {l.detail.fingerprint_id}, dated {fmtStamp(l.detail.time)}.</small>}</span></li>)}</ul>;
 }
-function Reader({ d, onRemove }) {
+// The every-minute check that the reader answers on the office network, separate from whether it sends punches.
+function LocalCheck({ d, onChange }) {
+  const { fmtStamp } = usePrefs();
+  const [editing, setEditing] = useState(false);
+  const [ip, setIp] = useState(d.local_ip || '');
+  const act = useAction();
+  const save = e => { e.preventDefault(); act.run(async () => { await api('/devices/' + d.id + '/local-ip', { method: 'PUT', body: { local_ip: ip } }); setEditing(false); onChange(); }); };
+  const check = () => act.run(async () => { await api('/devices/' + d.id + '/check', { method: 'POST' }); onChange(); });
+  if (!d.local_ip || editing) return (
+    <form className="local-check" onSubmit={save}>
+      <small>Address on the office network</small>
+      <p className="hint">The system checks every minute that the reader answers. Find the address on the reader under Menu &gt; Communication &gt; Wired Network.</p>
+      <div className="inline">
+        <input placeholder="For example 192.168.100.44" value={ip} onChange={e => setIp(e.target.value)} inputMode="decimal" aria-label="Reader address on the office network" />
+        <button className="primary" disabled={act.busy}>{act.busy ? 'Checking…' : 'Save and check'}</button>
+        {editing && <button type="button" className="link" onClick={() => { setEditing(false); setIp(d.local_ip || ''); act.setError(''); }}>Cancel</button>}
+      </div>
+      {act.error && <p className="error" role="alert">{act.error}</p>}
+    </form>
+  );
+  const since = d.unreachable_since && fmtStamp(d.unreachable_since);
+  return (
+    <div className="local-check">
+      <small>Office network</small>
+      <p>
+        {d.reachable === true && <span className="tag good">Reachable</span>}
+        {d.reachable === false && <span className="tag bad">Not reachable</span>}
+        {d.reachable === null && <span className="tag">Not checked yet</span>}
+        {' '}<span>{d.local_ip}</span>{d.reach_checked_at && <small> · checked {ago(d.reach_checked_at)}</small>}
+      </p>
+      {d.reachable === false && <p className="error" role="alert">No answer from the reader since {since}. Check its power and network cable, and that this computer is still connected to the reader&apos;s network.{!d.unreachable && ' (HR is told if it lasts a few minutes.)'}</p>}
+      {d.reachable === true && d.state === 'never' && !d.pull_password_saved && <p className="hint">The reader is switched on and on the network, but has not sent anything yet. Check its HTTP Listening setting, or fetch the punches with the reader's login below.</p>}
+      {act.error && <p className="error" role="alert">{act.error}</p>}
+      <div className="reader-actions">
+        <button className="link" disabled={act.busy} onClick={check}>{act.busy ? 'Checking…' : 'Check now'}</button>
+        <button className="link" onClick={() => setEditing(true)}>Change address</button>
+      </div>
+    </div>
+  );
+}
+// The people registered on the reader, added to this system in one step.
+const PEOPLE_STATUS = { linked: ['good', 'Already linked'], match: ['warn', 'Same name found'], new: ['', 'Not in the system'] };
+function ReaderPeople({ d, setup }) {
+  const [rows, setRows] = useState(null);
+  const [pick, setPick] = useState(new Set());
+  const [dept, setDept] = useState('');
+  const [probation, setProbation] = useState(false);
+  const [done, setDone] = useState(null);
+  const load = useAction(), save = useAction();
+  const read = () => load.run(async () => {
+    const list = await api('/devices/' + d.id + '/people');
+    setRows(list); setPick(new Set(list.filter(p => p.status !== 'linked').map(p => p.fingerprint_id)));
+  });
+  useEffect(() => { read(); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+  const toggle = fp => { const s = new Set(pick); s.has(fp) ? s.delete(fp) : s.add(fp); setPick(s); };
+  const chosen = st => (rows || []).filter(p => p.status === st && pick.has(p.fingerprint_id)).map(p => p.fingerprint_id);
+  const add = () => save.run(async () => {
+    setDone(await api('/devices/' + d.id + '/people', { method: 'POST', body: { link: chosen('match'), create: chosen('new'), department_id: dept || null, on_probation: probation } }));
+    read();
+  });
+  if (!rows) return <p className="hint">{load.busy ? 'Reading the people on the reader…' : ''}{load.error && <span className="error"> {load.error}</span>}</p>;
+  const nLink = chosen('match').length, nNew = chosen('new').length;
+  return (
+    <div className="local-check">
+      <p className="hint">{rows.length} people on the reader. Each person&apos;s reader number becomes their Fingerprint ID and their login ID. Untick anyone who should not be added.</p>
+      <ul className="list reader-people">{rows.map(p => (
+        <li key={p.fingerprint_id}>
+          <label className="inline">
+            <input type="checkbox" disabled={p.status === 'linked'} checked={p.status === 'linked' || pick.has(p.fingerprint_id)} onChange={() => toggle(p.fingerprint_id)} />
+            <span className="grow"><strong>{p.name || '(no name on the reader)'}</strong> <small>number {p.fingerprint_id}{p.employee_name && p.employee_name !== p.name ? ' · ' + p.employee_name : ''}</small></span>
+            <span className={'tag ' + PEOPLE_STATUS[p.status][0]}>{PEOPLE_STATUS[p.status][1]}</span>
+          </label>
+        </li>))}
+      </ul>
+      {nNew > 0 && <div className="inline">
+        <select value={dept} onChange={e => setDept(e.target.value)} aria-label="Department for the new people">
+          <option value="">Department: none yet</option>
+          {setup.departments?.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}
+        </select>
+        <label className="inline"><input type="checkbox" checked={probation} onChange={e => setProbation(e.target.checked)} /> New people are on probation</label>
+      </div>}
+      {save.error && <p className="error" role="alert">{save.error}</p>}
+      {done && <div className="ok" role="status">
+        <p>{done.created.length} added, {done.linked.length} linked. Their punches now count.</p>
+        {done.created.length > 0 && <><p className="hint">First-time passwords (each person must change it at first login). Note them now; they are not shown again.</p>
+          <ul className="list">{done.created.map(c => <li key={c.employee_no}><span className="grow">{c.full_name}</span> <code>{c.employee_no}</code> <code>{c.temp_password}</code></li>)}</ul></>}
+      </div>}
+      <div className="reader-actions">
+        <button className="primary" disabled={save.busy || !(nLink + nNew)} onClick={add}>{save.busy ? 'Adding…' : `Add ${nNew} new, link ${nLink}`}</button>
+        <button className="link" disabled={load.busy} onClick={read}>Read again</button>
+      </div>
+    </div>
+  );
+}
+// Fetching punches from the reader with its web login, instead of (or as well as) the reader sending them.
+function ReaderFetch({ d, onChange, setup }) {
+  const [people, setPeople] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [f, setF] = useState({ user: d.pull_user || 'admin', password: '' });
+  const [from, setFrom] = useState('');
+  const [result, setResult] = useState(null);
+  const act = useAction();
+  const said = r => { setResult(r); onChange(); };
+  const save = e => { e.preventDefault(); act.run(async () => { said(await api('/devices/' + d.id + '/pull', { method: 'PUT', body: { ...f, enabled: true } })); setEditing(false); setF({ ...f, password: '' }); }); };
+  const now = body => act.run(async () => said(await api('/devices/' + d.id + '/pull', { method: 'POST', body })));
+  const stop = () => act.run(async () => said(await api('/devices/' + d.id + '/pull', { method: 'PUT', body: { user: d.pull_user || 'admin', enabled: false } })));
+  if (!d.local_ip) return null;
+  const outcome = result && (result.ok
+    ? <p className="ok" role="status">Fetched: {result.saved} new punch{result.saved === 1 ? '' : 'es'}{result.duplicates ? `, ${result.duplicates} already here` : ''}{result.refused ? `, ${result.refused} refused (see what happened)` : ''}.</p>
+    : result.error && <p className="error" role="alert">{result.error}</p>);
+  if (!d.pull_password_saved || editing) return (
+    <form className="local-check" onSubmit={save}>
+      <small>Fetch punches from the reader</small>
+      <p className="hint">The system logs in to the reader every two minutes and collects new punches, including any made while this computer was off. Use the login of the reader&apos;s web page.</p>
+      <div className="inline">
+        <input placeholder="Username" value={f.user} onChange={e => setF({ ...f, user: e.target.value })} autoComplete="off" aria-label="Reader username" required />
+        <input type="password" placeholder="Password" value={f.password} onChange={e => setF({ ...f, password: e.target.value })} autoComplete="new-password" aria-label="Reader password" required />
+        <button className="primary" disabled={act.busy}>{act.busy ? 'Trying…' : 'Save and fetch'}</button>
+        {editing && <button type="button" className="link" onClick={() => setEditing(false)}>Cancel</button>}
+      </div>
+      {act.error && <p className="error" role="alert">{act.error}</p>}
+      {outcome}
+    </form>
+  );
+  return (
+    <div className="local-check">
+      <small>Fetch punches from the reader</small>
+      <p>
+        {d.pull_enabled ? (d.last_pull_error ? <span className="tag bad">Not working</span> : <span className="tag good">On, every 2 minutes</span>) : <span className="tag warn">Paused</span>}
+        {d.last_pull_ok_at && <small> · last fetched {ago(d.last_pull_ok_at)}{d.last_pull_saved != null && `, ${d.last_pull_saved} new`}</small>}
+      </p>
+      {d.last_pull_error && !result && <p className="error" role="alert">{d.last_pull_error}</p>}
+      {act.error && <p className="error" role="alert">{act.error}</p>}
+      {outcome}
+      <div className="inline">
+        <label className="hint" htmlFor={'from-' + d.id}>Collect older punches from</label>
+        <input id={'from-' + d.id} type="date" value={from} max={todayISO()} onChange={e => setFrom(e.target.value)} />
+        <button className="link" disabled={act.busy || !from} onClick={() => now({ from })}>Fetch from this date</button>
+      </div>
+      <div className="reader-actions">
+        <button className="link" disabled={act.busy} onClick={() => now({})}>{act.busy ? 'Fetching…' : 'Fetch now'}</button>
+        <button className="link" onClick={() => { setEditing(true); setResult(null); }}>Change login</button>
+        <button className="link" aria-expanded={people} onClick={() => setPeople(!people)}>{people ? 'Hide' : 'Show'} people on this reader</button>
+        {d.pull_enabled ? <button className="link" disabled={act.busy} onClick={stop}>Pause</button>
+          : <button className="link" disabled={act.busy} onClick={() => act.run(async () => said(await api('/devices/' + d.id + '/pull', { method: 'PUT', body: { user: d.pull_user || 'admin', enabled: true } })))}>Resume</button>}
+      </div>
+      {people && <ReaderPeople d={d} setup={setup} />}
+    </div>
+  );
+}
+function Reader({ d, onRemove, onChange, setup }) {
   const { fmtStamp } = usePrefs();
   const [open, setOpen] = useState('');
   const fresh = d.last_error_at && Date.now() - new Date(d.last_error_at) < 864e5;
@@ -226,7 +376,9 @@ function Reader({ d, onRemove }) {
         <div><dt>Punches today</dt><dd>{d.punches_today}</dd></div>
         <div><dt>Last 7 days</dt><dd>{d.punches_week}</dd></div>
       </dl>
-      {d.state === 'offline' && <p className="error" role="alert">This reader is not sending anything. Check its power and its network. Staff can check in by phone until it is back; afterwards, import the reader&apos;s own record file for the missing time.</p>}
+      <LocalCheck d={d} onChange={onChange} />
+      {d.kind !== 'zkteco' && <ReaderFetch d={d} onChange={onChange} setup={setup} />}
+      {d.state === 'offline' && !d.unreachable && <p className="error" role="alert">This reader is not sending anything. Check its power and its network. Staff can check in by phone until it is back; afterwards, import the reader&apos;s own record file for the missing time.</p>}
       {d.state === 'never' && <p className="hint">Waiting for the first message. On a Hikvision reader, enter the address below under Configuration &gt; Network &gt; Advanced &gt; HTTP Listening, then touch the reader once.</p>}
       {d.state !== 'offline' && fresh && <p className="error" role="alert">{d.last_error} <small>({ago(d.last_error_at)}{d.errors_day > 1 ? ', ' + d.errors_day + ' problems in the last day' : ''})</small></p>}
       {d.unknown_ids > 0 && <p className="hint"><span className="warn">{d.unknown_ids} fingerprint ID{d.unknown_ids === 1 ? '' : 's'} on this reader belong to nobody.</span> Open Employees and give each ID to the right person; their punches then count.</p>}
@@ -256,7 +408,7 @@ function Devices({ setup }) {
     <div className="form">
       <p className="hint">Each reader sends its punches here as they happen. <strong>Hikvision:</strong> open the reader&apos;s web page, go to Configuration &gt; Network &gt; Advanced &gt; HTTP Listening, and enter this system&apos;s address with the URL shown on the reader&apos;s card. <strong>ZKTeco:</strong> set the cloud (ADMS) server address to this system. If a reader cannot send, use the file import further down.</p>
       {rows?.length > 0 && (down > 0 || rows.some(d => d.state !== 'never')) && <p className={down ? 'error' : 'ok'} role="status">{down ? down + ' of ' + rows.length + ' reader' + (rows.length === 1 ? '' : 's') + (down === 1 ? ' is' : ' are') + ' not connected.' : 'Every connected reader is working.'}</p>}
-      {rows?.length ? <ul className="readers">{rows.map(d => <Reader key={d.id} d={d} onRemove={remove(d)} />)}</ul> : rows && <Empty>No readers registered yet.</Empty>}
+      {rows?.length ? <ul className="readers">{rows.map(d => <Reader key={d.id} d={d} onRemove={remove(d)} onChange={reload} setup={setup} />)}</ul> : rows && <Empty>No readers registered yet.</Empty>}
       <form className="inline" onSubmit={add}>
         <input placeholder="Name, for example Front door" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} required />
         <input placeholder="Serial number" value={f.serial_no} onChange={e => setF({ ...f, serial_no: e.target.value })} required /><button className="primary" disabled={act.busy}>Add reader</button>

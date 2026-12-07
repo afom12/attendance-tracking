@@ -6,6 +6,7 @@ import { api, iclock, hik } from './routes.js';
 import { processRange } from './engine.js';
 import { runAlerts } from './alerts.js';
 import { dailyBackup } from './backup.js';
+import { checkReaders, pullReaders } from './devices.js';
 import { initDb, getSettings } from './db.js';
 import { today, addDays } from './util.js';
 import { headers, noStore, apiLimiter, errorHandler } from './security.js';
@@ -40,5 +41,13 @@ const tick = async () => {
   try { await dailyBackup(); } catch (e) { console.error('backup failed', e); }
   busy = false;
 };
-if (process.env.NO_SCHEDULER !== '1') { tick(); setInterval(tick, 10 * 60000); }
+if (process.env.NO_SCHEDULER !== '1') {
+  tick(); setInterval(tick, 10 * 60000);
+  // Readers on the office network are checked every minute, so an unplugged reader is noticed quickly.
+  const reach = () => checkReaders().catch(e => console.error('reader check failed', e));
+  reach(); setInterval(reach, 60000);
+  // Readers with fetching switched on are asked for their new punches every two minutes.
+  const pull = () => pullReaders().catch(e => console.error('reader fetch failed', e));
+  pull(); setInterval(pull, 2 * 60000);
+}
 app.listen(config.port, config.host, () => console.log(`Attendance server on http://localhost:${config.port}`));
