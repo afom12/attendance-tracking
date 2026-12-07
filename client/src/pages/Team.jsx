@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api, useLoad, usePrefs, Page, Chip, Modal, Avatar, Field, ErrorNote, Empty, useAction, todayISO, STATUS, Stat, Tabs, Icon } from '../lib.jsx';
 import { Documents, PermissionApprovals, OvertimeApprovals, StandIn } from './Hr.jsx';
 
@@ -77,7 +78,7 @@ function DayView({ tabs }) {
           {shown.map(r => (
             <li key={r.employee_id}><Avatar name={r.full_name} />
               <div className="grow"><strong>{r.full_name}</strong><small>{r.department}</small></div>
-              <div className="side">{r.check_in && <span className="time">{fmtTime(r.check_in)}{r.check_out && ` to ${fmtTime(r.check_out)}`}</span>}<Chip status={r.status} /></div>
+              <div className="side">{r.check_in ? <span className="time">{fmtTime(r.check_in)}{r.check_out && ` to ${fmtTime(r.check_out)}`}</span> : r.check_out && <span className="time">left {fmtTime(r.check_out)}</span>}<Chip status={r.status} /></div>
             </li>))}
         </ul>
       ) : rows && <Empty>Nobody is scheduled to work on this day.</Empty>}
@@ -155,7 +156,7 @@ export function Approvals({ user, onDone }) {
   );
 }
 
-const PROBLEM = { missing_out: 'did not record a departure', unscheduled: 'came in on a day off', field: 'recorded time outside the office' };
+const PROBLEM = { missing_out: 'did not record a departure', missing_in: 'did not record an arrival', unscheduled: 'came in on a day off', field: 'recorded time outside the office' };
 
 export function FixRecord({ record, employees, onClose, onDone }) {
   const { fmtDate } = usePrefs();
@@ -187,7 +188,11 @@ export function FixRecord({ record, employees, onClose, onDone }) {
 
 export function Exceptions() {
   const { t, fmtDate, fmtTime, fmtStamp } = usePrefs();
-  const [rows, reload, error] = useLoad('/attendance/exceptions');
+  const [all, reload, error] = useLoad('/attendance/exceptions');
+  // Opened from the dashboard with ?flag=missing_in, missing_out or other: show only those days.
+  const [params, setParams] = useSearchParams();
+  const only = params.get('flag');
+  const rows = all && (only ? all.filter(r => only === 'other' ? !['missing_in', 'missing_out'].includes(r.flag) : r.flag === only) : all);
   const [unknown] = useLoad('/punches/unknown');
   const [employees] = useLoad('/employees');
   const [fix, setFix] = useState(null);
@@ -208,11 +213,12 @@ export function Exceptions() {
     <Page title={t('Exceptions')} hint="Only the days that need your decision. Every other day was recorded automatically."
       actions={<button onClick={() => setFix({})}>Add a day by hand</button>}>
       <ErrorNote>{error || act.error}</ErrorNote>
+      {only && <p className="notice" role="status">Showing only: {only === 'other' ? 'other days to check' : PROBLEM[only]} ({rows?.length ?? 0} of {all?.length ?? 0}). <button className="link" onClick={() => setParams({})}>Show all</button></p>}
       {rows?.length > 1 && <div className="bulk-bar">
         <label className="check"><input type="checkbox" checked={picked.length === rows.length} onChange={e => setChosen(e.target.checked ? rows.map(r => r.id) : [])} /> {picked.length ? `${picked.length} chosen` : 'Choose all'}</label>
         {picked.length > 0 && <>
           <button onClick={() => bulk('accept')} disabled={act.busy}>Accept as they are</button>
-          <button onClick={() => bulk('scheduled_out')} disabled={act.busy} title="For days with no departure recorded: record the end of the working day as the time they left">Left at the end of the day</button>
+          <button onClick={() => bulk('scheduled_out')} disabled={act.busy} title="For a missing departure, the end of the working day is used; for a missing arrival, the start of the working day. The recorded punch is kept.">Use the working-day time</button>
         </>}
       </div>}
       {outcome && <p className={outcome.failed.length ? 'notice' : 'ok'} role="status">{outcome.done} day{outcome.done === 1 ? '' : 's'} settled.{outcome.failed.length > 0 && ` ${outcome.failed.length} could not be changed this way and are still chosen: ${outcome.failed.slice(0, 3).map(x => `${x.row?.full_name || 'a day'} (${x.error})`).join('; ')}${outcome.failed.length > 3 ? '…' : ''}`}</p>}
@@ -221,8 +227,8 @@ export function Exceptions() {
           {rows.map(r => (
             <li key={r.id}>{rows.length > 1 && <input type="checkbox" checked={chosen.includes(r.id)} onChange={() => toggle(r.id)} aria-label={`Choose ${r.full_name}, ${r.date}`} />}<Avatar name={r.full_name} />
               <div className="grow"><strong>{r.full_name} {PROBLEM[r.flag] || r.flag}</strong>
-                <small>{fmtDate(r.date)}, {fmtTime(r.check_in)}{r.check_out ? ` to ${fmtTime(r.check_out)}` : ''}</small></div>
-              <div className="side">{r.flag !== 'missing_out' && <button onClick={() => accept(r)}>Accept as it is</button>}<button className="primary" onClick={() => setFix(r)}>Fix</button></div>
+                <small>{fmtDate(r.date)}, {r.check_in ? fmtTime(r.check_in) : 'no arrival'}{r.check_out ? ` to ${fmtTime(r.check_out)}` : ''}</small></div>
+              <div className="side">{!['missing_out', 'missing_in'].includes(r.flag) && <button onClick={() => accept(r)}>Accept as it is</button>}<button className="primary" onClick={() => setFix(r)}>Fix</button></div>
             </li>))}
         </ul>
       ) : rows && <Empty>All clear. Every recent day is complete.</Empty>}

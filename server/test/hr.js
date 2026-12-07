@@ -267,7 +267,8 @@ await push([['401', pw[4] + ' 08:50:00'], ['402', pw[4] + ' 08:41:00'], ['403', 
 let ex = (await call('GET', '/api/attendance/exceptions')).list;
 const exOf = (id, date) => ex.find(e => e.employee_id === id && e.date === date);
 const missing = [exOf(abel.id, pw[4]), exOf(sara.id, pw[4]), exOf(hana.id, pw[4])], sunday = [exOf(abel.id, psun), exOf(hana.id, psun)];
-check('the test days are waiting in Exceptions', missing.every(e => e?.flag === 'missing_out') && sunday.every(e => e?.flag === 'unscheduled'), ex.map(e => [e.full_name, e.date, e.flag]));
+// A single punch at 17:45 is someone leaving with no arrival recorded, not an arrival nine hours late.
+check('the test days are waiting in Exceptions', missing[0]?.flag === 'missing_out' && missing[1]?.flag === 'missing_out' && missing[2]?.flag === 'missing_in' && missing[2].status === 'present' && !missing[2].check_in && sunday.every(e => e?.flag === 'unscheduled'), ex.map(e => [e.full_name, e.date, e.flag]));
 check('bulk: nothing chosen is refused', (await call('POST', '/api/attendance/exceptions/bulk', { ids: [], action: 'accept' })).status === 400, null);
 check('bulk: an unknown action is refused', (await call('POST', '/api/attendance/exceptions/bulk', { ids: [missing[0].id], action: 'delete' })).status === 400, null);
 r = await call('POST', '/api/attendance/exceptions/bulk', { ids: [sunday[0].id, sunday[1].id, missing[0].id], action: 'accept' }, hanaTk);
@@ -276,11 +277,12 @@ check('bulk accept by the supervisor: her own day and the missing check-out are 
 check('a supervisor cannot fill in check-out times in bulk', (await call('POST', '/api/attendance/exceptions/bulk', { ids: [missing[0].id], action: 'scheduled_out' }, hanaTk)).status === 403, null);
 r = await call('POST', '/api/attendance/exceptions/bulk', { ids: missing.map(e => e.id), action: 'scheduled_out' });
 a = await day(abel.id, pw[4]);
-check('bulk "left at the end of the day": check-out 17:30, no longer waiting', r.done === 2 && a.flag === null && a.manual && hhmm(a.check_out) === 1050 && a.worked_min === 460, [r, a]);
-check('...and the one who arrived after the end of the day is left for a person to fix', r.failed === 1 && /after the end/.test(r.results.find(q => q.id === missing[2].id).error), r.results);
+check('bulk "use the working-day time": a missing check-out becomes 17:30, no longer waiting', r.done === 3 && a.flag === null && a.manual && hhmm(a.check_out) === 1050 && a.worked_min === 460, [r, a]);
+a = await day(hana.id, pw[4]);
+check('...and a missing check-in becomes the start of the day (08:45), keeping the 17:45 punch', a.flag === null && a.manual && hhmm(a.check_in) === 525 && hhmm(a.check_out) === 1065 && /No check-in recorded/.test(a.note), a);
 await call('POST', '/api/attendance', { employee_id: hana.id, date: pw[4], status: 'present', note: 'Was in a workshop all day' });
 await call('POST', '/api/attendance/exceptions/bulk', { ids: [sunday[1].id], action: 'accept', note: 'Agreed weekend work' });
-check('each bulk change is in the audit log', (await call('GET', '/api/audit')).list.filter(e => e.action === 'bulk-fix').length === 2, null);
+check('each bulk change is in the audit log', (await call('GET', '/api/audit')).list.filter(e => e.action === 'bulk-fix').length === 3, null);
 
 // ---------- Bulk import of employees ----------
 x = await fetch(`${B}/api/employees/import-template.xlsx`, { headers: { authorization: 'Bearer ' + token } });
@@ -413,7 +415,9 @@ r = await call('POST', `/api/months/${PM}/close`, {}, martaTk);
 const again = await call('GET', `/api/months/${PM}`, null, martaTk);
 check('closing again takes the new figures', r.ok && again.rows.find(q => q.employee_no === 'H001').days_worked === row('H001').days_worked + 1 && again.rows.find(q => q.employee_no === 'H001').absent_days === row('H001').absent_days - 1, [r, again.rows?.find(q => q.employee_no === 'H001')]);
 check('months are in the audit log: closed, reopened, closed', (await call('GET', '/api/audit')).list.filter(e => e.entity === 'month').map(e => e.action).reverse().join() === 'close-month,reopen-month,close-month', null);
-check('work in the running month is not touched by the closed one', (await call('POST', '/api/attendance', { employee_id: abel.id, date: today, check_in: '08:45', note: 'Reader was down' })).status === 200 || isWork(today) === false, null);
+// The answer is the saved day (its "status" is the attendance status, not the HTTP code), so look for the saved row.
+r = await call('POST', '/api/attendance', { employee_id: abel.id, date: today, check_in: '08:45', note: 'Reader was down' });
+check('work in the running month is not touched by the closed one', (r.id > 0 && r.manual === true) || isWork(today) === false, r);
 
 console.log(failed ? `\n${failed} FAILED` : '\nAll checks passed');
 process.exit(failed ? 1 : 0);

@@ -92,7 +92,12 @@ export async function processDay(empId, date, s) {
   const dayOver = date < nowL.date || (date === nowL.date && nowL.min >= (sched ? sched.end_min : 1440));
 
   let r;
-  if (times.length) {
+  // One punch in the second half of the working day is someone leaving who did not record arriving.
+  // Reading it as an arrival would make them hours late (a half day) with a missing departure, which is wrong twice.
+  const loneLeaving = times.length === 1 && sched && !holiday && !leave && local(times[0]).min >= Math.round((sched.start_min + sched.end_min) / 2);
+  if (loneLeaving) {
+    r = { check_in: null, check_out: times[0], status: 'present', late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0, flag: 'missing_in' };
+  } else if (times.length) {
     r = computeRecord({ inAt: times[0], outAt: times.length > 1 ? times.at(-1) : null, sched, holiday, leave, dayOver, s });
     // A phone check-in made outside the office is shown to HR for review.
     if (!r.flag && rows.some(p => p.source === 'phone-field')) r.flag = 'field';

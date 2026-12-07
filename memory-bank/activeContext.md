@@ -1,6 +1,6 @@
 # Active context
 
-**Current focus**: Production-readiness plan in 5 phases (user's master prompt, 14 Nov 2026): 1 security (done), 2 Hikvision reliability (done), 3 HR workflow (done, waiting for approval), 3 HR workflow, 4 advanced features, 5 engineering quality. One phase at a time; the user approves before the next starts.
+**Current focus**: Stakeholder brief (7 Dec 2026): dashboard redesign + data consistency done; next: HR data clean-up, history policy for exceptions/overtime, cloud deployment (waiting for hosting choice).
 
 **In progress**:
 

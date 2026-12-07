@@ -4,7 +4,7 @@ import { PermissionForm, MyPermissions, Documents } from './Hr.jsx';
 
 const OVERTIME = { pending: 'waiting for approval', rejected: 'not approved' };
 
-const FLAGS = { missing_out: 'No departure recorded', unscheduled: 'Not one of your working days', field: 'Recorded outside the office' };
+const FLAGS = { missing_out: 'No departure recorded', missing_in: 'No arrival recorded', unscheduled: 'Not one of your working days', field: 'Recorded outside the office' };
 
 function CorrectionForm({ date, onClose, onDone }) {
   const { fmtDate } = usePrefs();
@@ -44,7 +44,7 @@ export function MyAttendance() {
           {rows.map(r => (
             <li key={r.id}>
               <div className="grow"><strong>{fmtDate(r.date)}</strong>
-                <small>{r.check_in ? `${fmtTime(r.check_in)} to ${r.check_out ? fmtTime(r.check_out) : '?'}${r.worked_min ? `, ${hours(r.worked_min)} hours` : ''}` : ' '}{r.flag && <span className="warn"> {FLAGS[r.flag]}</span>}
+                <small>{r.check_in ? `${fmtTime(r.check_in)} to ${r.check_out ? fmtTime(r.check_out) : '?'}${r.worked_min ? `, ${hours(r.worked_min)} hours` : ''}` : r.check_out ? `? to ${fmtTime(r.check_out)}` : ' '}{r.flag && <span className="warn"> {FLAGS[r.flag]}</span>}
                   {r.leave_part > 0 && ' · half a day of leave'}{r.excused_min > 0 && ` · ${r.excused_min} min with permission`}
                   {r.overtime_min > 0 && <span className={r.overtime_status === 'approved' ? 'ok' : 'warn'}> · overtime {r.overtime_status === 'approved' ? `${r.overtime_ok_min} of ${r.overtime_min} min approved` : `${r.overtime_min} min, ${OVERTIME[r.overtime_status] || 'recorded'}`}</span>}</small></div>
               <div className="side"><Chip status={r.status} />{r.late_min > 0 && <span className="time">{r.late_min} min</span>}<button className="quiet" onClick={() => setFix(r.date)}>Correct</button></div>

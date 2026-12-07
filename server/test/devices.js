@@ -190,6 +190,178 @@ await q("UPDATE devices SET last_sync_at = now() - interval '2 hours', last_hear
 await deviceAlerts(s);
 check('a second outage is reported again', (await notes()).filter(e => e.title === 'A fingerprint reader is not connected').length === 2, null);
 
+// ---------- Local network check ----------
+// The address rule and the knock itself use real sockets on this machine; the reader's answers over time are
+// simulated by handing checkReaders a stand-in for the knock, with the clock set by the test.
+const { localIp, probe, checkReaders, UNREACHABLE_GRACE_MIN } = await import('../src/devices.js');
+check('office addresses are accepted', localIp(' 192.168.100.44 ') === '192.168.100.44' && localIp('10.0.0.5') === '10.0.0.5' && localIp('172.20.1.1') === '172.20.1.1', null);
+check('internet, loopback, broadcast and nonsense addresses are refused',
+  ['8.8.8.8', '127.0.0.1', '192.168.1.255', '192.168.1.0', '172.32.0.1', '999.1.1.1', 'reader.local', '', null].every(v => localIp(v) === null), null);
+const net = await import('node:net');
+const listener = net.createServer(c => c.end()); await new Promise(r => listener.listen(0, '127.0.0.1', r));
+const openPort = listener.address().port;
+check('a machine that answers is reachable', await probe('127.0.0.1', openPort), null);
+listener.close(); await new Promise(r => setTimeout(r, 50));
+check('a machine that refuses is still switched on, so reachable', await probe('127.0.0.1', openPort), null);
+check('a machine that does not answer in time is not reachable', !(await probe('192.0.2.1', 80, 500)), null);
+
+const plain = await call('POST', '/api/employees', { employee_no: 'D010', full_name: 'Another Employee', department_id: dept, on_probation: false });
+const plainTk = (await call('POST', '/api/auth/change-password', { current: plain.temp_password, next: plain.temp_password + '-own' }, (await call('POST', '/api/auth/login', { username: 'D010', password: plain.temp_password })).token)).token;
+const side = await call('POST', '/api/devices', { name: 'Side door', serial_no: 'DS-SIDE' });
+const sideCard = async () => (await call('GET', '/api/devices')).list.find(e => e.id === side.id);
+const sideLog = async () => (await call('GET', `/api/devices/${side.id}/log`)).list.map(e => e.code);
+x = await call('PUT', `/api/devices/${side.id}/local-ip`, { local_ip: '8.8.8.8' });
+check('an address outside the office is refused with what to enter', x.status === 400 && /192\.168\.100\.44/.test(x.error), x);
+check('an employee cannot set a reader address or run a check', (await call('PUT', `/api/devices/${side.id}/local-ip`, { local_ip: '10.0.0.9' }, plainTk)).status === 403 && (await call('POST', `/api/devices/${side.id}/check`, null, plainTk)).status === 403, null);
+check('"Check now" without an address says what to do', (await call('POST', `/api/devices/${side.id}/check`)).status === 400, null);
+x = await call('PUT', `/api/devices/${side.id}/local-ip`, { local_ip: '192.168.255.254' });
+r = await sideCard();
+check('saving an address checks it at once', x.reachable === false && r.local_ip === '192.168.255.254' && r.reachable === false && r.reach_checked_at, [x, r]);
+check('one missed answer is not reported as an outage', !r.unreachable && r.state === 'never' && !(await notes()).some(n => /cannot be reached/.test(n.title)), r);
+check('the address change is audited', !!(await q1("SELECT 1 FROM audit_log WHERE entity='device' AND entity_id=$1 AND new_value->>'local_ip' = '192.168.255.254'", [side.id])), null);
+
+const t = ms => new Date(Date.now() + ms), MIN = 60000;
+const knock = ok => ({ probeFn: async ip => ip === '192.168.255.254' ? ok : true });
+await checkReaders({ ...knock(false), now: t((UNREACHABLE_GRACE_MIN + 1) * MIN) });
+n = (await notes()).filter(e => e.title === 'A fingerprint reader cannot be reached');
+check(`unreachable for more than ${UNREACHABLE_GRACE_MIN} minutes: HR is told once, with what to check`, n.length === 1 && /Side door/.test(n[0].body) && /network cable/.test(n[0].body), n);
+r = await sideCard();
+check('the card shows "Cannot be reached" and the dashboard counts it offline', r.state === 'offline' && r.state_text === 'Cannot be reached' && r.online === false, r);
+await checkReaders({ ...knock(false), now: t((UNREACHABLE_GRACE_MIN + 2) * MIN) });
+check('the same outage is not reported twice', (await notes()).filter(e => e.title === 'A fingerprint reader cannot be reached').length === 1, null);
+await checkReaders({ ...knock(true), now: t((UNREACHABLE_GRACE_MIN + 8) * MIN) });
+n = (await notes()).filter(e => e.title === 'A fingerprint reader is back on the office network');
+r = await sideCard();
+check('when it answers again HR is told, and the card is no longer offline', n.length === 1 && r.reachable === true && !r.unreachable && r.state === 'never', [n, r]);
+check('the outage is in the reader log from start to end', (await sideLog()).includes('local-down') && (await sideLog()).includes('local-back'), await sideLog());
+await checkReaders({ ...knock(false), now: t(20 * MIN) });
+await checkReaders({ ...knock(true), now: t(21 * MIN) });
+check('a one-minute blip tells nobody', (await notes()).filter(e => /cannot be reached|back on the office/.test(e.title)).length === 2, null);
+await call('PUT', `/api/devices/${side.id}/local-ip`, { local_ip: '' });
+r = await sideCard();
+check('clearing the address switches the check off', r.local_ip === null && r.reachable === null && !(await checkReaders(knock(false))).some(e => e.id === side.id), r);
+await call('DELETE', `/api/devices/${side.id}`);
+
+// ---------- Fetching punches from the reader (simulated Hikvision ISAPI) ----------
+// A stand-in reader on this machine: Digest login, event search answered in pages of 30, the way Hikvision
+// documents /ISAPI/AccessControl/AcsEvent. The real reader has NOT been tested.
+const { sealSecret, openSecret, pullReader, PULL_OVERLAP_MIN } = await import('../src/devices.js');
+const http = await import('node:http'), cryptoT = await import('node:crypto');
+const sealed = sealSecret('Reader-Pass-1');
+check('the reader password is stored encrypted and can be read back', !sealed.includes('Reader-Pass-1') && openSecret(sealed) === 'Reader-Pass-1', null);
+check('a damaged stored password reads as nothing, never as garbage', openSecret(sealed.slice(0, -2) + 'xx') === null && openSecret(null) === null, null);
+
+const md5T = s => cryptoT.createHash('md5').update(s).digest('hex');
+const REALM = 'IP Camera(TEST)', NONCE = 'abc123nonce', READER_PASS = 'Reader-Pass-1';
+const minsAgo = m => new Date(Date.now() - m * 60000);
+const evAt = m => eat(minsAgo(m)).toISOString().slice(0, 19) + '+03:00';
+const events = [];
+for (let i = 0; i < 40; i++) events.push({ major: 5, minor: 38, time: evAt(300 - i * 5), employeeNoString: i % 2 ? '201' : '202' });
+for (let i = 0; i < 5; i++) events.push({ major: 5, minor: 21, time: evAt(100 + i) });   // door events, no person
+events.push({ major: 5, minor: 38, time: evAt(50), employeeNoString: '299' });
+events.push({ major: 5, minor: 38, time: evAt(100 * 1440), employeeNoString: '201' });   // 100 days ago, older than the age limit             // nobody has this ID
+const seen = [];
+// People on the stand-in reader: one already linked (201), one whose name matches an employee without an ID,
+// the person behind the unknown punch (299), and enough others to need two pages.
+const readerUsers = [{ employeeNo: '201', name: 'Hana Reader', userType: 'normal' }, { employeeNo: '302', name: 'another  EMPLOYEE', userType: 'normal' },
+  { employeeNo: '299', name: 'Mulu Newcomer', userType: 'normal' }, ...Array.from({ length: 30 }, (_, i) => ({ employeeNo: String(400 + i), name: 'Reader Person ' + i, userType: 'normal' }))];
+const fakeReader = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', c => body += c).on('end', () => {
+    const auth = req.headers.authorization || '';
+    const f = {}; for (const m of auth.matchAll(/(\w+)=(?:"([^"]*)"|([^,\s]*))/g)) f[m[1]] = m[2] ?? m[3];
+    const good = /^Digest /.test(auth) && f.response === md5T(`${md5T(`${f.username}:${REALM}:${READER_PASS}`)}:${NONCE}:${f.nc}:${f.cnonce}:${f.qop}:${md5T(`${req.method}:${f.uri}`)}`);
+    if (!good) {
+      res.writeHead(401, { 'www-authenticate': `Digest qop="auth", realm="${REALM}", nonce="${NONCE}", stale="FALSE"`, 'content-type': 'application/xml' });
+      return res.end(auth ? '<userCheck><statusValue>401</statusValue><lockStatus>unlock</lockStatus><unlockTime>0</unlockTime><retryLoginTime>4</retryLoginTime></userCheck>' : '');
+    }
+    if (req.url === '/ISAPI/AccessControl/UserInfo/Search?format=json') {
+      const c = JSON.parse(body).UserInfoSearchCond, page = readerUsers.slice(c.searchResultPosition, c.searchResultPosition + c.maxResults);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ UserInfoSearch: { searchID: c.searchID, responseStatusStrg: c.searchResultPosition + page.length < readerUsers.length ? 'MORE' : 'OK', numOfMatches: page.length, totalMatches: readerUsers.length, UserInfo: page } }));
+    }
+    if (req.url !== '/ISAPI/AccessControl/AcsEvent?format=json') { res.writeHead(404); return res.end('not here'); }
+    const c = JSON.parse(body).AcsEventCond; seen.push(c);
+    const inRange = events.filter(e => Date.parse(e.time) >= Date.parse(c.startTime) && Date.parse(e.time) <= Date.parse(c.endTime));
+    const page = inRange.slice(c.searchResultPosition, c.searchResultPosition + c.maxResults);
+    const more = c.searchResultPosition + page.length < inRange.length;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ AcsEvent: { searchID: c.searchID, totalMatches: inRange.length, responseStatusStrg: more ? 'MORE' : inRange.length ? 'OK' : 'NO MATCH', numOfMatches: page.length, InfoList: page } }));
+  });
+});
+await new Promise(done => fakeReader.listen(0, '127.0.0.1', done));
+const readerBase = `http://127.0.0.1:${fakeReader.address().port}`;
+
+const pd = await call('POST', '/api/devices', { name: 'Pull door', serial_no: 'DS-PULL' });
+x = await call('PUT', `/api/devices/${pd.id}/pull`, { user: 'admin', password: READER_PASS });
+check('fetching needs the reader address first', x.status === 400 && /address/.test(x.error), x);
+await q("UPDATE devices SET local_ip = '192.168.255.253' WHERE id=$1", [pd.id]);
+check('an employee cannot set a reader login or fetch', (await call('PUT', `/api/devices/${pd.id}/pull`, { password: 'x' }, plainTk)).status === 403 && (await call('POST', `/api/devices/${pd.id}/pull`, {}, plainTk)).status === 403, null);
+x = await call('PUT', `/api/devices/${pd.id}/pull`, { user: 'admin', password: READER_PASS, enabled: false });
+r = (await call('GET', '/api/devices')).list.find(e => e.id === pd.id);
+check('the login is saved; the screen learns only that a password exists', x.ok && r.pull_password_saved === true && r.pull_user === 'admin' && !('pull_secret' in r) && !JSON.stringify(r).includes(READER_PASS), r);
+check('the password is not written to the audit log', !(await q1("SELECT 1 FROM audit_log WHERE entity='device' AND (new_value::text LIKE '%Reader-Pass%' OR old_value::text LIKE '%Reader-Pass%')")), null);
+check('a date in the future is refused', (await call('POST', `/api/devices/${pd.id}/pull`, { from: addDays(today, 2) })).status === 400, null);
+
+const row = () => q1('SELECT * FROM devices WHERE id=$1', [pd.id]);
+const before201 = await punches('201'), before202 = await punches('202');
+let pr = await pullReader(await row(), { base: readerBase, from: minsAgo(400) });
+check('a fetch logs in, reads every page, and stores each punch', pr.ok && pr.saved === 41 && pr.unknown === 1 && seen.length === 2 && await punches('201') === before201 + 20 && await punches('202') === before202 + 20, [pr, seen.length]);
+check('one search ID across the pages, positions 0 then 30, East Africa Time asked for', seen[0].searchID === seen[1]?.searchID && seen[1].searchResultPosition === 30 && /\+03:00$/.test(seen[0].startTime) && seen[0].major === 5, seen);
+r = (await call('GET', '/api/devices')).list.find(e => e.id === pd.id);
+check('the card shows when it last fetched and how many were new; the reader counts as connected', r.last_pull_ok_at && r.last_pull_saved === 41 && !r.last_pull_error && r.state === 'online' && r.kind === 'hikvision', r);
+const pf = new Date((await row()).pull_from);
+check(`the next fetch starts ${PULL_OVERLAP_MIN} minutes before this one ended, to catch late events`, Math.abs(Date.now() - PULL_OVERLAP_MIN * 60000 - pf) < 60000, pf);
+pr = await pullReader(await row(), { base: readerBase, from: minsAgo(400) });
+check('fetching the same time again stores nothing twice', pr.ok && pr.saved === 0 && pr.duplicates === 41, pr);
+seen.length = 0;
+pr = await pullReader(await row(), { base: readerBase, from: minsAgo(101 * 1440) });
+check('a start date HR chose on purpose brings in punches older than the age limit', pr.ok && pr.saved === 1 && pr.refused === 0, pr);
+check('a long fetch asks one day at a time', seen.length >= 101 && seen.every(c => Date.parse(c.endTime) - Date.parse(c.startTime) <= 864e5), seen.length);
+const late = await pullReader({ ...(await row()), pull_from: minsAgo(101 * 1440) }, { base: readerBase });
+check('an automatic fetch still refuses punches older than the limit (a reset reader clock)', late.ok && late.refused === 1 && late.saved === 0, late);
+
+await q('UPDATE devices SET pull_secret=$2, pull_enabled=true WHERE id=$1', [pd.id, sealSecret('wrong-password')]);
+pr = await pullReader(await row(), { base: readerBase });
+r = await row();
+check('a wrong password: says so, with the tries left, and pauses automatic fetching (so the reader does not lock)', !pr.ok && pr.stopped && /refused the username or password \(4 tries left/.test(pr.error) && r.pull_enabled === false && r.last_pull_error === pr.error, [pr, r.pull_enabled]);
+check('...and it is in the reader log as an error', (await call('GET', `/api/devices/${pd.id}/log`)).list.some(e => e.code === 'pull-failed' && e.level === 'error'), null);
+await q('UPDATE devices SET pull_secret=$2, pull_enabled=true WHERE id=$1', [pd.id, sealSecret(READER_PASS)]);
+const closed = net.createServer(); await new Promise(done => closed.listen(0, '127.0.0.1', done)); const closedPort = closed.address().port; closed.close();
+await new Promise(done => setTimeout(done, 50));
+pr = await pullReader(await row(), { base: `http://127.0.0.1:${closedPort}` });
+r = await row();
+check('a reader that cannot be reached: says what to check, and keeps trying', !pr.ok && !pr.stopped && /Could not reach/.test(pr.error) && r.pull_enabled === true, [pr, r.pull_enabled]);
+pr = await pullReader(await row(), { base: readerBase + '/nothing' });
+check('an answer that is not an event search: explained, not a crash', !pr.ok && /does not understand/.test(pr.error), pr);
+pr = await pullReader(await row(), { base: readerBase, from: minsAgo(400) });
+check('when it works again, the error clears and the log says so', pr.ok && !(await row()).last_pull_error && (await call('GET', `/api/devices/${pd.id}/log`)).list.some(e => e.code === 'pull-ok'), pr);
+// People on the reader, added through the API (the reader is reached at its saved address, so point it at the stand-in).
+const { readerPeople } = await import('../src/devices.js');
+let people = await readerPeople(await row(), { base: readerBase });
+check('the people on the reader are read across pages', people.length === 33 && people[0].fingerprint_id === '201' && people[2].name === 'Mulu Newcomer', people.length);
+check('an address may carry a web port', localIp('192.168.100.44:8080') === '192.168.100.44:8080' && localIp('192.168.100.44:80') === '192.168.100.44' && localIp('192.168.100.44:70000') === null, null);
+// Loopback is refused by the API, so the stand-in's address is written straight into the database.
+await q('UPDATE devices SET local_ip = $2 WHERE id=$1', [pd.id, `127.0.0.1:${fakeReader.address().port}`]);
+x = await call('GET', `/api/devices/${pd.id}/people`, null, plainTk);
+check('an employee cannot list or add the reader people', x.status === 403 && (await call('POST', `/api/devices/${pd.id}/people`, { create: ['400'] }, plainTk)).status === 403, x.status);
+check('adding nobody is refused', (await call('POST', `/api/devices/${pd.id}/people`, {})).status === 400, null);
+people = (await call('GET', `/api/devices/${pd.id}/people`)).list;
+const st = fp => people.find(p => p.fingerprint_id === fp);
+check('each person is marked: already linked, same name found, or new', st('201').status === 'linked' && st('201').employee_id === hana.id && st('302').status === 'match' && st('302').employee_id === plain.id && st('299').status === 'new' && st('400').status === 'new', [st('201'), st('302'), st('299')]);
+x = await call('POST', `/api/devices/${pd.id}/people`, { link: ['302', '201'], create: ['299', '400', '401'], department_id: dept });
+check('chosen people are added and linked; an already linked person is left alone', x.linked?.length === 1 && x.created?.length === 3 && x.created.every(c => c.temp_password), x);
+const mulu = await q1("SELECT * FROM employees WHERE fingerprint_id = '299'");
+check('a new person: reader number as login and fingerprint ID, reader name, chosen department, not on probation', mulu?.employee_no === '299' && mulu.full_name === 'Mulu Newcomer' && mulu.department_id === dept && mulu.employment_status === 'permanent', mulu);
+check('the punch stored earlier for that number now belongs to the new person', (await q1("SELECT count(*)::int AS n FROM punches WHERE fingerprint_id = '299' AND employee_id = $1", [mulu.id])).n === 1, null);
+check('the matched employee got the reader number', (await q1('SELECT fingerprint_id FROM employees WHERE id=$1', [plain.id])).fingerprint_id === '302', null);
+people = (await call('GET', `/api/devices/${pd.id}/people`)).list;
+check('afterwards they show as linked, and the others are still new', ['302', '299', '400', '401'].every(fp => st(fp).status === 'linked') && st('402').status === 'new', null);
+x = await call('POST', `/api/devices/${pd.id}/people`, { create: ['299'] });
+check('adding someone twice does nothing', x.status === 400 || (x.created?.length === 0), x);
+fakeReader.close();
+await call('DELETE', `/api/devices/${pd.id}`);
+
 // Roles, and tidying up
 const emp = await call('POST', '/api/employees', { employee_no: 'D009', full_name: 'Plain Employee', department_id: dept, on_probation: false });
 const empTk = (await call('POST', '/api/auth/change-password', { current: emp.temp_password, next: emp.temp_password + '-own' }, (await call('POST', '/api/auth/login', { username: 'D009', password: emp.temp_password })).token)).token;
