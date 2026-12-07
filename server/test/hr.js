@@ -1,5 +1,5 @@
 // HR workflow checks (Phase 3): Ethiopian holidays, half-day leave, permissions, overtime approval,
-// delegation, leave documents, bulk exceptions, bulk employee import, month close and payroll.
+// delegation, leave documents, bulk exceptions, bulk employee import. Month close and payroll were removed on 7 Dec 2026.
 // Run through the test runner: node --env-file=.env test/run.js hr.js
 import ExcelJS from 'exceljs';
 
@@ -330,94 +330,29 @@ check('a file that is not Excel is refused clearly', /could not be read/.test((a
 check('more than 500 lines is refused', (await imp({ csv: 'Employee ID,Name\n' + Array.from({ length: 501 }, (_, i) => `Z${i},Person ${i}`).join('\n'), dry_run: true })).status === 400, null);
 check('the import is in the audit log', (await call('GET', '/api/audit')).list.some(e => e.action === 'import' && e.entity === 'employees' && e.new_value?.count === 3), null);
 
-// ---------- Month close and payroll ----------
-// The newly imported people were hired this year; give last month one tidy state before closing.
-r = await call('GET', '/api/months', null, martaTk);
-let m = r.list.find(q => q.month === PM);
-check('the month list shows last month open, with work left to settle', m?.status === 'open' && m.to_settle > 0 && m.can_close === false && r.list[0].status === 'running', r.list);
-check('this month cannot be closed: it is not over', /not over yet/.test((await call('POST', `/api/months/${today.slice(0, 7)}/close`, {}, martaTk)).error), null);
-check('an address that is not a month is refused', (await call('GET', '/api/months/2026-13')).status === 400, null);
-await call('POST', '/api/leave/requests', { leave_type_id: annual, start_date: pw[8], end_date: pw[8], reason: 'Late paperwork' }, saraTk);
-await push([['403', pw[5] + ' 08:44:00'], ['403', pw[5] + ' 18:45:00']]);   // overtime nobody has decided yet
-r = await call('GET', `/api/months/${PM}`, null, martaTk);
-const keys = r.checks.blocking.map(b => b.key);
-check('the month says exactly what is in the way, and who', keys.includes('exceptions') && keys.includes('leave') && keys.includes('overtime') && r.checks.blocking.find(b => b.key === 'leave').people.join() === 'Sara Bekele', r.checks.blocking);
-r = await call('POST', `/api/months/${PM}/close`, {}, martaTk);
-check('closing is refused while things are open, with the list', r.status === 409 && /Exceptions/.test(r.error) && /leave request/.test(r.error), r);
-// Settle everything.
-ex = (await call('GET', '/api/attendance/exceptions')).list.filter(e => e.date.startsWith(PM));
-await call('POST', '/api/attendance/exceptions/bulk', { ids: ex.map(e => e.id), action: 'accept', note: 'Checked for month end' });
-const sLeave = (await call('GET', '/api/leave/requests?scope=pending', null, hanaTk)).list.find(q => q.start_date === pw[8]);
-await call('POST', `/api/leave/requests/${sLeave.id}/decide`, { approve: true }, hanaTk);
-await call('POST', '/api/attendance/reprocess', { from: PM + '-01', to: pmEnd });
-for (const o of (await call('GET', '/api/overtime?scope=pending', null, martaTk)).list) await call('POST', `/api/overtime/${o.id}/decide`, { approve: false, note: 'Not agreed beforehand' }, martaTk);
-r = await call('GET', `/api/months/${PM}`, null, martaTk);
-check('once everything is settled the month can close', r.checks.can_close === true, r.checks.blocking);
-check('a supervisor cannot close a month', (await call('POST', `/api/months/${PM}/close`, {}, hanaTk)).status === 403, null);
-check('management can look but not close', (await call('GET', `/api/months/${PM}`, null, girmaTk)).month === PM && (await call('POST', `/api/months/${PM}/close`, {}, girmaTk)).status === 403, null);
-x = await fetch(`${B}/api/months/${PM}/payroll.xlsx`, { headers: { authorization: 'Bearer ' + martaTk } });
-check('there is no payroll file before the month is closed', x.status === 409, x.status);
-r = await call('POST', `/api/months/${PM}/close`, { note: 'Checked with supervisors' }, martaTk);
-check('HR closes the month', r.ok && r.people >= 3, r);
-check('closing twice is refused', (await call('POST', `/api/months/${PM}/close`, {}, martaTk)).status === 400, null);
-const closed = await call('GET', `/api/months/${PM}`, null, martaTk);
-const row = no => closed.rows.find(q => q.employee_no === no);
-const att = async id => (await call('GET', `/api/attendance?employee_id=${id}&from=${PM}-01&to=${pmEnd}`)).list;
-const abelDays = await att(abel.id), n = (rows, f) => rows.filter(f).length;
-check('the closed month keeps who closed it and when', closed.closed && closed.closed_by_name === 'Marta Officer' && closed.note === 'Checked with supervisors' && !('payroll' in closed), closed.closed_by_name);
-check('payroll row: days worked and late days match the daily records', row('H001').days_worked === n(abelDays, d => ['present', 'late', 'half_day', 'extra'].includes(d.status)) && row('H001').late_days === n(abelDays, d => d.status === 'late'), row('H001'));
-check('payroll row: half days of leave and absence add up in halves', row('H001').paid_leave_days === 1 && row('H001').absent_days === n(abelDays, d => d.status === 'absent') - 0.5 && row('H001').unpaid_days === row('H001').absent_days, row('H001'));
-check('payroll row: only approved overtime counts (120 of Abel\'s, none of Sara\'s 60)', row('H001').overtime_approved_min === 120 && row('H001').overtime_min >= 120 && row('H002').overtime_min === 60 && row('H002').overtime_approved_min === 0, [row('H001'), row('H002')]);
-// Sara: half a day, plus one full day. The leave day she worked through counts as a worked day, not as leave.
-check('payroll row: the holiday and paid leave are counted for Sara', row('H002').holidays === 1 && row('H002').paid_leave_days === 1.5, row('H002'));
-check('a login that is not a person at work is not in the payroll', !row('ADMIN') && !row('H005'), closed.rows.map(q => q.employee_no));
-x = await fetch(`${B}/api/months/${PM}/payroll.xlsx`, { headers: { authorization: 'Bearer ' + girmaTk } });
-const sheet = new ExcelJS.Workbook(); await sheet.xlsx.load(Buffer.from(await x.arrayBuffer()));
-const cells = []; sheet.worksheets[0].eachRow(rw => cells.push(rw.values.slice(1)));
-const xAbel = cells.find(c => c[0] === 'H001');
-check('the payroll file opens and carries the closed figures', x.status === 200 && cells[0][0] === 'Employee ID' && xAbel[3] === row('H001').days_worked && xAbel[16] === 2 && /Closed by Marta Officer/.test(cells.at(-2)[0]), [cells[0], xAbel]);
+// ---------- One person's page, latest check-ins, clearing notifications ----------
+r = await call('GET', `/api/employees/${abel.id}/profile`, null, martaTk);
+check('HR opens the page of a person: details, 30-day figures and latest punches', r.full_name === 'Abel Tesfaye' && r.department === 'Training' && Array.isArray(r.punches) && r.punches.length > 0 && typeof r.summary?.present === 'number' && !('password_hash' in r), r);
+check('their supervisor can open it too', (await call('GET', `/api/employees/${abel.id}/profile`, null, hanaTk)).full_name === 'Abel Tesfaye', null);
+check('an employee cannot open the page of someone else', (await call('GET', `/api/employees/${sara.id}/profile`, null, abelTk)).status === 403, null);
+check('a person who does not exist is a 404', (await call('GET', '/api/employees/999999/profile', null, martaTk)).status === 404, null);
+await push([['401', new Date(Date.now() - 20 * 60000).toISOString()], ['401', new Date(Date.now() - 5 * 60000).toISOString()]]);
+r = await call('GET', '/api/dashboard/team', null, martaTk);
+const abelRecent = (r.recent || []).filter(x => x.employee_id === abel.id);
+check('latest check-ins show each person once, at their latest punch', abelRecent.length === 1 && abelRecent[0].punched_at === (await call('GET', `/api/employees/${abel.id}/profile`, null, martaTk)).punches[0].punched_at && new Set(r.recent.map(x => x.employee_id)).size === r.recent.length, abelRecent);
 
-// Nothing inside a closed month can change.
-const before = JSON.stringify(await att(abel.id));
-const refused = async (name, p) => { const q = await p; check(`closed month: ${name} is refused`, q.status === 409 && /closed for payroll/.test(q.error), q); };
-await refused('an HR edit', call('POST', '/api/attendance', { employee_id: abel.id, date: pw[1], status: 'present', note: 'Try' }));
-await refused('a leave request', call('POST', '/api/leave/requests', { leave_type_id: annual, start_date: pw[9], end_date: pw[9] }, abelTk));
-await refused('leave recorded by HR', call('POST', '/api/leave/requests', { employee_id: abel.id, leave_type_id: annual, start_date: pw[9], end_date: pw[9] }));
-await refused('cancelling approved leave', call('POST', `/api/leave/requests/${sLeave.id}/cancel`, {}));
-await refused('a new holiday', call('POST', '/api/holidays', { date: pw[9], name: 'Late holiday' }));
-const hol = (await call('GET', '/api/setup')).holidays.find(h => h.date === pw[7]);
-await refused('removing a holiday', call('DELETE', `/api/holidays/${hol.id}`));
-r = await call('POST', '/api/attendance/exceptions/bulk', { ids: [abelDays.find(d => d.date === pw[0]).id], action: 'accept' });
-check('closed month: a bulk change fails for that day', r.done === 0, r);
-r = await push([['401', pw[1] + ' 08:50:00'], ['401', pw[1] + ' 17:40:00']]);
-check('closed month: late punches are stored', r.saved === 2, r);
-await call('POST', '/api/attendance/reprocess', { from: PM + '-01', to: pmEnd });
-check('...but the closed days do not move, even when recalculated', JSON.stringify(await att(abel.id)) === before, null);
-check('...and HR is told that punches arrived for a closed month', (await notes(martaTk)).filter(q => q.title === 'Punches arrived for a closed month').length === 1, null);
-r = await call('POST', '/api/holidays/preload', { year: +PM.slice(0, 4) });
-check('adding the year\'s holidays skips the closed month and says so', r.closed.every(h => h.date.startsWith(PM)) && !r.added.some(h => h.date.startsWith(PM)), r);
-
-// Reopening
-check('HR cannot reopen a month', (await call('POST', `/api/months/${PM}/reopen`, { reason: 'Mistake' }, martaTk)).status === 403, null);
-check('reopening needs a reason', (await call('POST', `/api/months/${PM}/reopen`, {})).status === 400, null);
-r = await call('POST', `/api/months/${PM}/reopen`, { reason: 'Reader record for one day was imported late' });
-check('an administrator reopens the month with a reason', r.ok, r);
-r = (await call('GET', '/api/audit')).list.find(e => e.action === 'reopen-month');
-check('the reopening is in the audit log with the reason, and HR is told', r?.new_value?.reason === 'Reader record for one day was imported late' && (await notes(martaTk)).some(q => /was reopened/.test(q.title)), r);
-x = await fetch(`${B}/api/months/${PM}/payroll.xlsx`, { headers: { authorization: 'Bearer ' + martaTk } });
-check('a reopened month gives no payroll file until it is closed again', x.status === 409, x.status);
-await call('POST', '/api/attendance/reprocess', { from: PM + '-01', to: pmEnd });
-a = await day(abel.id, pw[1]);
-check('after reopening, the late punches become attendance', a.status === 'present' && a.worked_min > 400, a);
-m = (await call('GET', '/api/months', null, martaTk)).list.find(q => q.month === PM);
-check('the list shows the month open again, and who reopened it', m.status === 'open' && m.reopened_by_name === 'System Administrator' && m.closed === false, m);
-r = await call('POST', `/api/months/${PM}/close`, {}, martaTk);
-const again = await call('GET', `/api/months/${PM}`, null, martaTk);
-check('closing again takes the new figures', r.ok && again.rows.find(q => q.employee_no === 'H001').days_worked === row('H001').days_worked + 1 && again.rows.find(q => q.employee_no === 'H001').absent_days === row('H001').absent_days - 1, [r, again.rows?.find(q => q.employee_no === 'H001')]);
-check('months are in the audit log: closed, reopened, closed', (await call('GET', '/api/audit')).list.filter(e => e.entity === 'month').map(e => e.action).reverse().join() === 'close-month,reopen-month,close-month', null);
-// The answer is the saved day (its "status" is the attendance status, not the HTTP code), so look for the saved row.
-r = await call('POST', '/api/attendance', { employee_id: abel.id, date: today, check_in: '08:45', note: 'Reader was down' });
-check('work in the running month is not touched by the closed one', (r.id > 0 && r.manual === true) || isWork(today) === false, r);
+let nl = (await call('GET', '/api/notifications', null, abelTk)).list;
+check('the employee has notifications to work with', nl.length >= 2, nl.length);
+const first = nl[0];
+check('someone else cannot clear your notification', (await call('POST', '/api/notifications/clear', { id: first.id }, saraTk)).status === 404, null);
+r = await call('POST', '/api/notifications/clear', { id: first.id }, abelTk);
+nl = (await call('GET', '/api/notifications', null, abelTk)).list;
+check('clearing one notification removes it from the list', r.cleared === 1 && !nl.some(n => n.id === first.id), r);
+await call('POST', '/api/notifications/read', { id: nl[0].id }, abelTk);
+const unreadBefore = nl.filter(n => !n.read_at && n.id !== nl[0].id).length;
+r = await call('POST', '/api/notifications/clear', {}, abelTk);
+nl = (await call('GET', '/api/notifications', null, abelTk)).list;
+check('"Clear read" removes only the ones already read', r.cleared >= 1 && nl.every(n => !n.read_at) && nl.length === unreadBefore, [r, nl.length, unreadBefore]);
 
 console.log(failed ? `\n${failed} FAILED` : '\nAll checks passed');
 process.exit(failed ? 1 : 0);

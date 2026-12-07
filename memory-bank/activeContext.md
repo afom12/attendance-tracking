@@ -2,6 +2,18 @@
 
 **Current focus**: Stakeholder brief (7 Dec 2026): dashboard redesign + data consistency done; next: HR data clean-up, history policy for exceptions/overtime, cloud deployment (waiting for hosting choice).
 
+**Done 7 Dec 2026 (after commit 31556ae)**:
+
+- Month close and the payroll file removed entirely (lead: not wanted). Deleted locks.js, months.js, pages/Months.jsx; schema drops table `months`. Overtime approval kept; "counts for pay" wording removed everywhere.
+- Lone-afternoon-punch rule (missing_in) now applies to reader punches only; a phone check-in is an arrival.
+- Reader fetch: a punch on the exact second between two day-searches was returned twice; now de-duplicated in pullReader (test added).
+- Dashboard Latest check-ins: one row per person (latest punch, last 2 days), search, newest/oldest toggle, Show more.
+- Person page /people/:id (team roles, canSee): GET /employees/:id/profile + existing attendance, balances, leave endpoints. Names on the dashboard link to it.
+- Notifications: clear one (×) or "Clear read"; soft clear via `notifications.cleared_at` so keyed reminders are not re-sent.
+- Break out / break in (engine.js splitPunches, breakFigures, breaksBetween): middle punches pair as out/in; a last punch up to 60 min after the break end = back from break (no departure yet); during the day a 2nd punch near the break = on break. Columns attendance.break_out/break_in/break_min/long_break_min. Worked time takes off max(scheduled break, time away). Long break = over scheduled + grace, info only. Shown on dashboard (Break column, On break filter), Team today, My attendance, person page, Excel (Long breaks, Minutes over break). HR manual fixes keep breaks punched between the times HR sets.
+- Dry run on a copy of live data (from 1 Sep): 44 of 3528 days change, 237 days have a break, 24 long breaks, 12 days lose a 13:30 "departure" and become missing_out. Live history NOT recalculated yet (waiting for the user).
+- Tests: 471 server checks pass (new test/breaks.js). Not yet looked at in a browser.
+
 **In progress**:
 
 - [x] FR-02 enforced on the server (util.js `auth`)
@@ -9,7 +21,7 @@
 - [x] Probation, active/inactive lifecycle, reminders, leave balance notifications (user request, outside SRS order)
 - [x] Phase 1: rate limiting (NFR-08), headers, cookie sessions, validation, backups + restore test (NFR-05), HTTPS config
 - [x] Phase 2: reader health, offline alert (FR-49), clock checks, reader log. Simulated tests only; never claim a real-device test.
-- [x] Phase 3: month close and payroll, half-day leave, permissions, documents, overtime approval, delegation, bulk import, bulk exceptions, Ethiopian holidays.
+- [x] Phase 3: half-day leave, permissions, documents, overtime approval, delegation, bulk import, bulk exceptions, Ethiopian holidays.
 - [ ] Phase 4 (after approval): Telegram and email notifications, daily HR summary, check-in reminders, full Amharic, PWA, PDF reports, trend charts, attendance insights (no opaque scoring).
 
 **Decisions (recent)**:
@@ -24,11 +36,9 @@
 - No pull from the reader (ISAPI) was built: the server cannot reach a reader inside the office network, and it could not be tested. Late punches rely on the reader re-sending, or the file import.
 - SRS.md was in the Downloads folder on 14 Nov morning and is no longer there; ask the user where it lives now.
 
-- Any code that changes attendance, leave, permissions, overtime or holidays for a date must call `assertOpen` (server/src/locks.js) first.
-- New screens go in their own file (pages/Hr.jsx, pages/Months.jsx) and reuse `.list`, `.tag`, `.card`, `Field`, `useAction`.
+- New screens go in their own file (pages/Hr.jsx, pages/Person.jsx) and reuse `.list`, `.tag`, `.card`, `Field`, `useAction`.
 
 **Open questions**:
-- Pay rules: how do half days (late 2h+), late minutes and permission hours affect pay? Until decided the payroll file only lists them.
 - Is a medical certificate required for every sick leave, or only from the second day?
 - Where will it be hosted (office PC or cloud)? Decides the HTTPS setup and where backups are copied.
 

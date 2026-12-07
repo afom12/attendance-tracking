@@ -328,7 +328,9 @@ export async function pullReader(d, { base, from, now = new Date() } = {}) {
   const pass = openSecret(d.pull_secret);
   if (!d.pull_user || pass == null) return failed("The reader's password is not saved, or can no longer be read. Enter the reader's web login again.", { stop: true });
 
-  const list = [];
+  // Each day's search includes both its first and last second, so a punch on the second where one day
+  // ends and the next begins comes back twice. Keep it once, so it is not counted or refused twice.
+  const list = [], kept = new Set();
   try {
     // One search per day. Seen on the real reader (DS-K1T341AMF): one long search stopped part-way and
     // reported nothing more, losing three weeks. Short searches each stay well under that limit.
@@ -345,7 +347,8 @@ export async function pullReader(d, { base, from, now = new Date() } = {}) {
         const info = Array.isArray(ev.InfoList) ? ev.InfoList : [];
         for (const e of info) {
           const who = e.employeeNoString ?? (e.employeeNo != null ? String(e.employeeNo) : null), at = parseDeviceTime(e.time);
-          if (who && String(who).trim() && at) list.push({ fingerprint_id: String(who).trim(), at });
+          const key = who && at ? `${String(who).trim()}|${at.getTime()}` : null;
+          if (key && String(who).trim() && !kept.has(key)) { kept.add(key); list.push({ fingerprint_id: String(who).trim(), at }); }
         }
         pos += info.length;
         if (ev.responseStatusStrg !== 'MORE' || !info.length) break;

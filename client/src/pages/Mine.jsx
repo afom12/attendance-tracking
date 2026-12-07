@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, useLoad, usePrefs, Page, Chip, Modal, Drawer, Field, ErrorNote, Empty, useAction, hours, todayISO, Icon } from '../lib.jsx';
+import { api, useLoad, usePrefs, Page, Chip, Modal, Drawer, Field, ErrorNote, Empty, useAction, hours, todayISO, Icon, breakText } from '../lib.jsx';
 import { PermissionForm, MyPermissions, Documents } from './Hr.jsx';
 
 const OVERTIME = { pending: 'waiting for approval', rejected: 'not approved' };
@@ -45,6 +45,7 @@ export function MyAttendance() {
             <li key={r.id}>
               <div className="grow"><strong>{fmtDate(r.date)}</strong>
                 <small>{r.check_in ? `${fmtTime(r.check_in)} to ${r.check_out ? fmtTime(r.check_out) : '?'}${r.worked_min ? `, ${hours(r.worked_min)} hours` : ''}` : r.check_out ? `? to ${fmtTime(r.check_out)}` : ' '}{r.flag && <span className="warn"> {FLAGS[r.flag]}</span>}
+                  {r.break_out && <span className={r.long_break_min > 0 ? 'warn' : ''}> · {breakText(r, fmtTime)}</span>}
                   {r.leave_part > 0 && ' · half a day of leave'}{r.excused_min > 0 && ` · ${r.excused_min} min with permission`}
                   {r.overtime_min > 0 && <span className={r.overtime_status === 'approved' ? 'ok' : 'warn'}> · overtime {r.overtime_status === 'approved' ? `${r.overtime_ok_min} of ${r.overtime_min} min approved` : `${r.overtime_min} min, ${OVERTIME[r.overtime_status] || 'recorded'}`}</span>}</small></div>
               <div className="side"><Chip status={r.status} />{r.late_min > 0 && <span className="time">{r.late_min} min</span>}<button className="quiet" onClick={() => setFix(r.date)}>Correct</button></div>

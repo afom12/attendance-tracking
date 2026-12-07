@@ -109,6 +109,16 @@ export const todayISO = () => eat(Date.now()).toISOString().slice(0, 10);
 export const nowMin = () => { const d = eat(Date.now()); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
 export const minOf = ts => { if (!ts) return null; const d = eat(ts); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
 
+// A day's break in words: "break 12:31–13:29", "on break since 12:35" (no return yet, still at work),
+// "went out 11:43, no return punched", plus how long it ran over the scheduled break. Empty when none.
+export function breakText(r, fmtTime) {
+  if (!r?.break_out) return '';
+  const over = r.long_break_min > 0 ? ` (${r.long_break_min} min over)` : '';
+  if (r.break_in) return `break ${fmtTime(r.break_out)}–${fmtTime(r.break_in)}${over}`;
+  return r.check_out ? `went out ${fmtTime(r.break_out)}, no return punched` : `on break since ${fmtTime(r.break_out)}`;
+}
+export const onBreak = r => !!r?.break_out && !r.break_in && !r.check_out;
+
 // ---------- Small shared pieces ----------
 export const STATUS = {
   present: 'Present', late: 'Late', half_day: 'Half day', absent: 'Absent', leave: 'On leave', holiday: 'Holiday',

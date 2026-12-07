@@ -5,9 +5,7 @@ import ExcelJS from 'exceljs';
 import { q, q1, getSettings, DEFAULT_SETTINGS, BOOLEAN_SETTINGS } from './db.js';
 import { auth, allow, wrap, fail, sign, isHr, canSee, visibleDepartments, audit, notify,
          local, toUTC, today, addDays, addMonths, daysBetween, hhmmToMin, isDate, parseLocal } from './util.js';
-import { processDay, processRange, ingestPunches, computeRecord, scheduleFor, countLeaveDays, getBalance, dayContext, overtimeFields } from './engine.js';
-import { assertOpen } from './locks.js';
-import { isMonth, listMonths, monthDetail, closeMonth, reopenMonth, payrollWorkbook } from './months.js';
+import { processDay, processRange, ingestPunches, computeRecord, breaksBetween, scheduleFor, countLeaveDays, getBalance, dayContext, overtimeFields } from './engine.js';
 import { ethiopianHolidays, ANNOUNCED } from './holidays.js';
 import { ABSENT_STREAK } from './alerts.js';
 import { approversOf, canDecide, NO_APPROVER } from './approvals.js';
@@ -20,7 +18,6 @@ export const iclock = express.Router();
 api.use(cleanBody);
 api.param('id', idParam);
 api.param('fileId', idParam);
-api.param('month', (req, res, next, value) => isMonth(value) ? next() : next(Object.assign(new Error('That is not a month (use the form 2026-11)'), { status: 400 })));
 const minToText = m => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
 const HR = allow('hr', 'admin');
 const tempPassword = () => crypto.randomBytes(5).toString('base64url');
@@ -308,6 +305,21 @@ api.post('/employees/:id/status', HR, wrap(async (req, res) => {
   }
   fail(400, 'Say whether the person works here or not');
 }));
+api.get('/employees/:id/profile', allow('supervisor', 'hr', 'admin', 'management'), wrap(async (req, res) => {
+  if (!(await canSee(req.user, req.params.id))) fail(403, 'Not allowed');
+  const e = await q1(`SELECT ${EMP_COLS}, s.name AS shift FROM employees e LEFT JOIN departments d ON d.id = e.department_id
+    LEFT JOIN shifts s ON s.id = e.shift_id WHERE e.id=$1`, [req.params.id]);
+  if (!e) fail(404, 'Employee not found');
+  const to = today(), from = addDays(to, -29);
+  const punches = await q(`SELECT pu.id, pu.punched_at, pu.source, pu.note, dv.name AS device FROM punches pu LEFT JOIN devices dv ON dv.id = pu.device_id
+    WHERE pu.employee_id=$1 ORDER BY pu.punched_at DESC LIMIT 20`, [e.id]);
+  const summary = await q1(`SELECT count(*) FILTER (WHERE status IN ('present', 'late', 'half_day', 'extra'))::int AS present,
+      count(*) FILTER (WHERE status IN ('late', 'half_day'))::int AS late, count(*) FILTER (WHERE status = 'absent')::int AS absent,
+      count(*) FILTER (WHERE status = 'leave')::int AS leave, count(*) FILTER (WHERE flag IS NOT NULL)::int AS incomplete,
+      COALESCE(sum(late_min), 0)::int AS late_min, COALESCE(sum(worked_min), 0)::int AS worked_min, COALESCE(sum(overtime_ok_min), 0)::int AS overtime_min
+    FROM attendance WHERE employee_id=$1 AND date BETWEEN $2 AND $3`, [e.id, from, to]);
+  res.json({ ...e, punches, summary: { from, to, ...summary } });
+}));
 api.get('/employees/:id/history', HR, wrap(async (req, res) => {
   const e = await q1('SELECT id, hire_date FROM employees WHERE id=$1', [req.params.id]);
   if (!e) fail(404, 'Employee not found');
@@ -404,7 +416,6 @@ api.put('/shifts/:id/days', HR, wrap(async (req, res) => {
 }));
 api.post('/holidays', HR, wrap(async (req, res) => {
   if (!isDate(req.body.date) || !req.body.name?.trim()) fail(400, 'Date and name are required');
-  await assertOpen(req.body.date);
   const r = await q1('INSERT INTO holidays (date, name) VALUES ($1,$2) ON CONFLICT (date) DO UPDATE SET name=$2 RETURNING id', [req.body.date, req.body.name.trim()]);
   await audit(req.user, 'create', 'holiday', r.id, null, req.body);
   if (req.body.date <= today()) await processRange(req.body.date, req.body.date);
@@ -412,7 +423,6 @@ api.post('/holidays', HR, wrap(async (req, res) => {
 }));
 api.delete('/holidays/:id', HR, wrap(async (req, res) => {
   const found = await q1('SELECT date FROM holidays WHERE id=$1', [req.params.id]);
-  if (found) await assertOpen(found.date);
   const h = await q1('DELETE FROM holidays WHERE id=$1 RETURNING *', [req.params.id]);
   if (h) { await audit(req.user, 'delete', 'holiday', h.id, h); if (h.date <= today()) await processRange(h.date, h.date); }
   res.json({ ok: true });
@@ -425,17 +435,16 @@ api.get('/holidays/ethiopian', HR, wrap(async (req, res) => {
   res.json({ year, holidays: ethiopianHolidays(year).map(h => ({ ...h, exists: have.has(h.date) })), announced: ANNOUNCED });
 }));
 api.post('/holidays/preload', HR, wrap(async (req, res) => {
-  const year = holidayYear(req.body.year), added = [], closed = [];
+  const year = holidayYear(req.body.year), added = [];
   let already = 0;
   for (const h of ethiopianHolidays(year)) {
-    if (await assertOpen(h.date).then(() => false, () => true)) { closed.push(h); continue; }
     const row = await q1('INSERT INTO holidays (date, name) VALUES ($1,$2) ON CONFLICT (date) DO NOTHING RETURNING id', [h.date, h.name]);
     if (!row) { already++; continue; }
     added.push(h);
     if (h.date <= today()) await processRange(h.date, h.date);
   }
   await audit(req.user, 'preload', 'holiday', year, null, { added: added.length });
-  res.json({ year, added, already, closed, announced: ANNOUNCED });
+  res.json({ year, added, already, announced: ANNOUNCED });
 }));
 api.post('/leave-types', HR, wrap(async (req, res) => {
   const b = req.body; if (!b.name?.trim() || !(+b.days_per_year >= 0)) fail(400, 'Name and days per year are required');
@@ -568,7 +577,7 @@ api.get('/attendance/today', allow('supervisor', 'hr', 'admin', 'management'), w
   const depts = await visibleDepartments(req.user);
   const date = isDate(req.query.date) ? req.query.date : today();
   res.json(await q(`SELECT e.id AS employee_id, e.full_name, e.employee_no, d.name AS department,
-      a.id, a.check_in, a.check_out, COALESCE(a.status, 'off') AS status, a.late_min, a.flag
+      a.id, a.check_in, a.check_out, a.break_out, a.break_in, a.long_break_min, COALESCE(a.status, 'off') AS status, a.late_min, a.flag
     FROM employees e LEFT JOIN departments d ON d.id = e.department_id
     LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = $2
     WHERE e.active AND e.track_attendance AND ($1::int[] IS NULL OR e.department_id = ANY($1)) ORDER BY e.full_name`, [depts, date]));
@@ -583,15 +592,15 @@ api.get('/attendance/exceptions', allow('supervisor', 'hr', 'admin'), wrap(async
 
 // One place for every manual change: HR edits, accepted exceptions and approved corrections.
 async function setManual(user, empId, date, { check_in, check_out, status, note }, action) {
-  await assertOpen(date);
   const old = await q1('SELECT * FROM attendance WHERE employee_id=$1 AND date=$2', [empId, date]);
   const inMin = hhmmToMin(check_in), outMin = hhmmToMin(check_out), s = await getSettings();
   const ctx = await dayContext(empId, date);
   let r, part = 0;
   if (inMin != null) {
     if (outMin != null && outMin <= inMin) fail(400, 'Check-out must be after check-in');
-    r = computeRecord({ inAt: toUTC(date, inMin), outAt: outMin != null ? toUTC(date, outMin) : null,
-      sched: ctx.sched, holiday: false, leave: false, dayOver: false, s });
+    const inAt = toUTC(date, inMin), outAt = outMin != null ? toUTC(date, outMin) : null;
+    r = computeRecord({ inAt, outAt, sched: ctx.sched, holiday: false, leave: false, dayOver: false, s,
+      breaks: await breaksBetween(empId, date, inAt, outAt, s) });
     if (r.status === 'extra') r.status = 'present';
     part = ctx.leavePart;
   } else {
@@ -599,14 +608,16 @@ async function setManual(user, empId, date, { check_in, check_out, status, note 
     r = { check_in: null, check_out: null, status, late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0 };
   }
   const ot = overtimeFields(old, r.overtime_min, s);
+  const br = [r.break_out ?? null, r.break_in ?? null, r.break_min ?? 0, r.long_break_min ?? 0];
   const row = await q1(`INSERT INTO attendance (employee_id, date, check_in, check_out, status, late_min, early_min, worked_min, overtime_min, flag, manual, note,
-      leave_part, excused_min, overtime_status, overtime_ok_min, overtime_by, overtime_note)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,true,$10,$11,$12,$13,$14,$15,$16)
+      leave_part, excused_min, overtime_status, overtime_ok_min, overtime_by, overtime_note, break_out, break_in, break_min, long_break_min)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,true,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
     ON CONFLICT (employee_id, date) DO UPDATE SET check_in=$3, check_out=$4, status=$5, late_min=$6, early_min=$7,
       worked_min=$8, overtime_min=$9, flag=NULL, manual=true, note=$10, leave_part=$11, excused_min=$12,
-      overtime_status=$13, overtime_ok_min=$14, overtime_by=$15, overtime_note=$16 RETURNING *`,
+      overtime_status=$13, overtime_ok_min=$14, overtime_by=$15, overtime_note=$16,
+      break_out=$17, break_in=$18, break_min=$19, long_break_min=$20 RETURNING *`,
     [empId, date, r.check_in, r.check_out, r.status, r.late_min, r.early_min, r.worked_min, r.overtime_min, note,
-     part, inMin != null ? ctx.excused : 0, ot.overtime_status, ot.overtime_ok_min, ot.overtime_by, ot.overtime_note]);
+     part, inMin != null ? ctx.excused : 0, ot.overtime_status, ot.overtime_ok_min, ot.overtime_by, ot.overtime_note, ...br]);
   await audit(user, action, 'attendance', row.id, old, row);
   return row;
 }
@@ -624,7 +635,6 @@ async function acceptRecord(user, id, note) {
   if (!a.flag) fail(400, 'This day no longer needs a decision');
   if (a.flag === 'missing_out') fail(400, 'A missing check-out needs a time. Use Fix instead.');
   if (a.flag === 'missing_in') fail(400, 'A missing check-in needs a time. Use Fix instead.');
-  await assertOpen(a.date);
   const row = await q1('UPDATE attendance SET flag=NULL, manual=true, note=$2 WHERE id=$1 RETURNING *', [a.id, note || 'Accepted']);
   await audit(user, 'accept', 'attendance', a.id, a, row);
   return row;
@@ -711,7 +721,6 @@ api.post('/corrections', wrap(async (req, res) => {
   if (!isDate(b.date) || b.date > today()) fail(400, 'Choose a date that is not in the future');
   if (b.date < addDays(today(), -(+s.correction_window_days + 2))) fail(400, `Corrections are accepted only within ${s.correction_window_days} working days`);
   if (hhmmToMin(b.requested_in) == null && hhmmToMin(b.requested_out) == null) fail(400, 'Give the correct check-in or check-out time');
-  await assertOpen(b.date);
   if (!b.reason?.trim()) fail(400, 'A reason is required');
   if (await q1("SELECT 1 FROM corrections WHERE employee_id=$1 AND date=$2 AND status='pending'", [req.user.id, b.date]))
     fail(400, 'A correction for this day is already waiting for a decision');
@@ -773,7 +782,6 @@ api.put('/leave/balances', HR, wrap(async (req, res) => {
 }));
 // Approving or rejecting, in one place: used when an approver decides and when HR records leave for someone.
 async function settleLeave(user, r, approve, note) {
-  if (approve) await assertOpen(r.start_date, r.end_date);
   await q('UPDATE leave_requests SET status=$2, decided_by=$3, decided_at=now(), decision_note=$4 WHERE id=$1',
     [r.id, approve ? 'approved' : 'rejected', user.id, note || null]);
   if (approve) {
@@ -802,7 +810,6 @@ api.post('/leave/requests', wrap(async (req, res) => {
   const half = b.half || null;
   if (half && !['am', 'pm'].includes(half)) fail(400, 'Choose the morning or the afternoon');
   if (half && b.start_date !== b.end_date) fail(400, 'Half a day of leave is for one day only');
-  await assertOpen(b.start_date, b.end_date);
   const t = await q1('SELECT * FROM leave_types WHERE id=$1 AND active', [b.leave_type_id]);
   if (!t) fail(400, 'Choose a leave type');
   if (t.is_annual && emp.employment_status === 'probation' && s.annual_leave_during_probation !== 'true' && !recorded)
@@ -888,7 +895,6 @@ api.post('/leave/requests/:id/cancel', wrap(async (req, res) => {
   if (!r) fail(404, 'Not found');
   const own = r.employee_id === req.user.id && r.status === 'pending';
   if (!own && !(isHr(req.user) && ['pending', 'approved'].includes(r.status))) fail(403, 'Only a pending request can be cancelled');
-  if (r.status === 'approved') await assertOpen(r.start_date, r.end_date);
   await q("UPDATE leave_requests SET status='cancelled' WHERE id=$1", [r.id]);
   if (r.status === 'approved') {
     await q('UPDATE leave_balances SET used = used - $4 WHERE employee_id=$1 AND leave_type_id=$2 AND year=$3',
@@ -940,6 +946,7 @@ async function monthlyRows(user, query) {
       COALESCE(sum(CASE WHEN a.status = 'absent' THEN 1 - a.leave_part ELSE 0 END), 0) AS absent_days,
       COALESCE(sum(CASE WHEN a.status = 'leave' THEN 1 ELSE a.leave_part END), 0) AS leave_days,
       COALESCE(sum(a.late_min),0)::int AS late_min, COALESCE(sum(a.early_min),0)::int AS early_min,
+      count(*) FILTER (WHERE a.long_break_min > 0)::int AS long_breaks, COALESCE(sum(a.long_break_min),0)::int AS long_break_min,
       COALESCE(sum(a.worked_min),0)::int AS worked_min, COALESCE(sum(a.overtime_min),0)::int AS overtime_min,
       count(a.id) FILTER (WHERE a.flag IS NOT NULL)::int AS open_exceptions
     FROM employees e LEFT JOIN departments d ON d.id = e.department_id
@@ -962,7 +969,7 @@ api.get('/reports/monthly.xlsx', REPORT, wrap(async (req, res) => {
     ['Employee ID', 'employee_no', 14], ['Name', 'full_name', 28], ['Department', 'department', 22],
     ['Days worked', 'days_worked', 12], ['Late days', 'late_days', 10], ['Half days', 'half_days', 10],
     ['Absent days', 'absent_days', 12], ['Leave days', 'leave_days', 11], ['Unpaid leave days', 'unpaid_leave_days', 16],
-    ['Late minutes', 'late_min', 13], ['Early-leave minutes', 'early_min', 18], ['Hours worked', 'worked_h', 13], ['Overtime hours', 'overtime_h', 14],
+    ['Late minutes', 'late_min', 13], ['Early-leave minutes', 'early_min', 18], ['Long breaks', 'long_breaks', 12], ['Minutes over break', 'long_break_min', 17], ['Hours worked', 'worked_h', 13], ['Overtime hours', 'overtime_h', 14],
   ].map(([header, key, width]) => ({ header, key, width }));
   ws.getRow(1).font = { bold: true };
   for (const r of rows) ws.addRow({ ...r, worked_h: hours(r.worked_min), overtime_h: hours(r.overtime_min) });
@@ -1043,14 +1050,15 @@ api.get('/dashboard/team', REPORT, wrap(async (req, res) => {
     FROM attendance a JOIN employees e ON e.id = a.employee_id LEFT JOIN departments d ON d.id = e.department_id
     WHERE ${scope} AND e.active AND a.date BETWEEN $3 AND $4 AND a.status IN ${LATE}
     GROUP BY e.id, d.name ORDER BY times DESC, minutes DESC LIMIT 5`, [...p, from, to]);
-  const recent = await q(`SELECT pu.id, pu.punched_at, pu.source, dv.name AS device, e.id AS employee_id, e.full_name, e.employee_no, d.name AS department, a.status
+  // Latest check-ins: each person once, at their most recent punch in the last two days (the dashboard searches and sorts them).
+  const recent = await q(`SELECT * FROM (SELECT DISTINCT ON (e.id) pu.id, pu.punched_at, pu.source, dv.name AS device, e.id AS employee_id, e.full_name, e.employee_no, d.name AS department, a.status
     FROM punches pu JOIN employees e ON e.id = pu.employee_id LEFT JOIN departments d ON d.id = e.department_id LEFT JOIN devices dv ON dv.id = pu.device_id
     LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = $3
-    WHERE ${scope} AND pu.punched_at >= now() - interval '2 days' ORDER BY pu.punched_at DESC LIMIT 10`, [...p, to]);
+    WHERE ${scope} AND pu.punched_at >= now() - interval '2 days' ORDER BY e.id, pu.punched_at DESC) x ORDER BY punched_at DESC LIMIT 300`, [...p, to]);
 
   // Everyone's day today, for the table at the top of the dashboard. "source" is how the first punch arrived.
   const todayRows = await q(`SELECT e.id AS employee_id, e.employee_no, e.full_name, d.name AS department,
-      a.id, a.check_in, a.check_out, a.worked_min, a.late_min, COALESCE(a.status, 'off') AS status, a.flag, COALESCE(a.manual, false) AS manual,
+      a.id, a.check_in, a.check_out, a.break_out, a.break_in, a.long_break_min, a.worked_min, a.late_min, COALESCE(a.status, 'off') AS status, a.flag, COALESCE(a.manual, false) AS manual,
       (SELECT pu.source FROM punches pu WHERE pu.employee_id = e.id AND pu.punched_at >= $4 AND pu.punched_at < $5 ORDER BY pu.punched_at LIMIT 1) AS source
     FROM employees e LEFT JOIN departments d ON d.id = e.department_id LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = $3
     WHERE ${scope} AND ${STAFF('e')} ORDER BY e.full_name`, [...p, to, toUTC(to, 0), toUTC(to, 1440)]);
@@ -1124,7 +1132,15 @@ api.get('/counts', wrap(async (req, res) => {
 }));
 
 // ---------- Notifications and audit ----------
-api.get('/notifications', wrap(async (req, res) => res.json(await q('SELECT * FROM notifications WHERE employee_id=$1 ORDER BY created_at DESC LIMIT 50', [req.user.id]))));
+api.get('/notifications', wrap(async (req, res) => res.json(await q('SELECT * FROM notifications WHERE employee_id=$1 AND cleared_at IS NULL ORDER BY created_at DESC LIMIT 50', [req.user.id]))));
+// Clear: with an id, that one (read or not); without, every one already read. Clearing also counts as reading.
+api.post('/notifications/clear', wrap(async (req, res) => {
+  const id = +req.body?.id || null;
+  const r = await q(`UPDATE notifications SET cleared_at = now(), read_at = COALESCE(read_at, now())
+    WHERE employee_id=$1 AND cleared_at IS NULL AND ($2::int IS NULL AND read_at IS NOT NULL OR id = $2) RETURNING id`, [req.user.id, id]);
+  if (id && !r.length) fail(404, 'Notification not found');
+  res.json({ ok: true, cleared: r.length });
+}));
 api.post('/notifications/read', wrap(async (req, res) => {
   // With an id, only that one; without, all of them.
   await q('UPDATE notifications SET read_at = now() WHERE employee_id=$1 AND read_at IS NULL AND ($2::int IS NULL OR id = $2)', [req.user.id, +req.body?.id || null]);
@@ -1146,27 +1162,6 @@ api.post('/system/backup/verify', allow('admin'), wrap(async (req, res) => {
   res.json({ ...(await backupStatus()), checked: r });
 }));
 
-// ---------- Month close and payroll (FR-64) ----------
-const MONTHS = allow('hr', 'admin', 'management');
-api.get('/months', MONTHS, wrap(async (req, res) => res.json(await listMonths())));
-api.get('/months/:month', MONTHS, wrap(async (req, res) => res.json(await monthDetail(req.params.month))));
-api.post('/months/:month/close', HR, wrap(async (req, res) => {
-  const people = await closeMonth(req.user, req.params.month, typeof req.body.note === 'string' ? req.body.note.trim() : '');
-  res.json({ ok: true, people });
-}));
-// Reopening is for an administrator only, and always with a reason.
-api.post('/months/:month/reopen', allow('admin'), wrap(async (req, res) => {
-  await reopenMonth(req.user, req.params.month, typeof req.body.reason === 'string' ? req.body.reason.trim() : '');
-  res.json({ ok: true });
-}));
-api.get('/months/:month/payroll.xlsx', MONTHS, wrap(async (req, res) => {
-  const wb = await payrollWorkbook(req.params.month);
-  await audit(req.user, 'export', 'payroll', req.params.month);
-  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', `attachment; filename="payroll_${req.params.month}.xlsx"`);
-  await wb.xlsx.write(res); res.end();
-}));
-
 // ---------- Permission: a few hours off inside a working day ----------
 // Approved by the same people as leave. An approved permission that starts the day or ends it moves the
 // expected arrival or departure, so the person is not marked late or leaving early for that time.
@@ -1178,7 +1173,6 @@ api.post('/permissions', wrap(async (req, res) => {
   if (!emp?.active) fail(400, 'This person no longer works here');
   if (!emp.track_attendance) fail(400, 'Attendance is not recorded for this account');
   if (!isDate(b.date) || b.date < addDays(today(), -7) || b.date > addDays(today(), 60)) fail(400, 'Choose a day between a week ago and two months ahead');
-  await assertOpen(b.date);
   const from = hhmmToMin(b.from), to = hhmmToMin(b.to);
   if (from == null || to == null || to <= from) fail(400, 'Give the time you leave and the time you are back');
   if (typeof b.reason !== 'string' || !b.reason.trim()) fail(400, 'A reason is required');
@@ -1216,7 +1210,6 @@ api.post('/permissions/:id/decide', wrap(async (req, res) => {
   if (!p || !(await canDecide(req.user, p.employee_id))) fail(403, 'This request is not yours to decide');
   const approve = !!req.body.approve, note = typeof req.body.note === 'string' ? req.body.note.trim() : '';
   if (!approve && !note) fail(400, 'Give the employee a reason for rejecting');
-  if (approve) await assertOpen(p.date);
   await q('UPDATE permissions SET status=$2, decided_by=$3, decided_at=now(), decision_note=$4 WHERE id=$1', [p.id, approve ? 'approved' : 'rejected', req.user.id, note || null]);
   if (approve && p.date <= today()) await processDay(p.employee_id, p.date);
   await audit(req.user, approve ? 'approve' : 'reject', 'permission', p.id, p, { approve, note });
@@ -1229,7 +1222,6 @@ api.post('/permissions/:id/cancel', wrap(async (req, res) => {
   if (!p) fail(404, 'Not found');
   const own = p.employee_id === req.user.id && p.status === 'pending';
   if (!own && !(isHr(req.user) && ['pending', 'approved'].includes(p.status))) fail(403, 'Only a request that is still waiting can be withdrawn');
-  if (p.status === 'approved') await assertOpen(p.date);
   await q("UPDATE permissions SET status='cancelled' WHERE id=$1", [p.id]);
   if (p.status === 'approved' && p.date <= today()) await processDay(p.employee_id, p.date);
   await audit(req.user, 'cancel', 'permission', p.id, p);
@@ -1237,7 +1229,7 @@ api.post('/permissions/:id/cancel', wrap(async (req, res) => {
 }));
 
 // ---------- Overtime approval (FR-51) ----------
-// Time worked after the end of the day is recorded by itself, but it counts for pay only when approved.
+// Time worked after the end of the day is recorded by itself, but it counts only when approved.
 api.get('/overtime', wrap(async (req, res) => {
   if (req.query.scope === 'pending') return res.json(await waitingFor(req.user, 'overtime'));
   const id = +req.query.employee_id || req.user.id;
@@ -1248,7 +1240,6 @@ api.get('/overtime', wrap(async (req, res) => {
 api.post('/overtime/:id/decide', wrap(async (req, res) => {
   const a = await q1("SELECT * FROM attendance WHERE id=$1 AND overtime_status='pending'", [req.params.id]);
   if (!a || !(await canDecide(req.user, a.employee_id))) fail(403, 'This overtime is not yours to decide');
-  await assertOpen(a.date);
   const approve = !!req.body.approve, note = typeof req.body.note === 'string' ? req.body.note.trim() : '';
   if (!approve && !note) fail(400, 'Give the employee a reason for rejecting');
   // The approver may accept only part of the time.

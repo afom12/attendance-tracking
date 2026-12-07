@@ -27,7 +27,7 @@ export const DEFAULT_SETTINGS = {
   annual_leave_during_probation: 'false', // annual leave opens once the probation is confirmed
   annual_prorate_first_year: 'true',      // someone who starts in October gets 3/12 of the year's annual leave
   carry_over_max_days: '0',               // unused annual leave days moved into the next year (0 = none)
-  overtime_needs_approval: 'true',        // overtime counts for pay only after someone approves it
+  overtime_needs_approval: 'true',        // overtime counts only after someone approves it
   permission_max_hours: '3',              // the longest permission (a few hours off inside a working day)
   approval_reminder_days: '2',            // a request waiting this long is chased, and HR is told
 };

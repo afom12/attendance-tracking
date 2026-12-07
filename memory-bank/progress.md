@@ -41,7 +41,7 @@
   - UI: Settings > Fingerprint readers is a health screen (cards, log, last message, 30 s refresh); dashboard reader panel uses the same states.
 
 - 2026-11-14: Phase 3, HR workflow (437 checks pass: smoke 126, security 75, backup 18, devices 63, hr 155):
-  - Month close FR-64: table `months` (payroll snapshot in `payroll` jsonb), server/src/locks.js (`isClosed`, `assertOpen`, in-process cache), server/src/months.js (`monthChecks`, `closeMonth`, `reopenMonth` admin-only, `payrollRows`, `payrollWorkbook`). `processDay` and every write path refuse closed months. UI: client/src/pages/Months.jsx (`/months`).
+  - Month close FR-64: table `months` (payroll snapshot in `payroll` jsonb), server/src/locks.js (`isClosed`, `assertOpen`, in-process cache), server/src/months.js (`monthChecks`, `closeMonth`, `reopenMonth` admin-only, `payrollRows`, `payrollWorkbook`). `processDay` and every write path refuse closed months. UI: client/src/pages/Months.jsx (`/months`). **Removed 7 Dec 2026** (not wanted by the company).
   - Engine: `expectedHours`, `dayContext`, `overtimeFields` in engine.js; `attendance.leave_part`, `excused_min`, `overtime_status`, `overtime_ok_min`.
   - Half-day leave (`leave_requests.half` am/pm, 0.5 day); permissions (table `permissions`, `/permissions`, `permission_max_hours`); overtime approval FR-51 (`/overtime`, `overtime_needs_approval`); delegation (table `delegations`, approvals.js adds stand-ins to `approversOf`); leave documents FR-56 (table `leave_attachments`, bytea, type from magic bytes, HR waiver in `document_waived`); bulk exceptions FR-59 (`POST /attendance/exceptions/bulk`); bulk import FR-47 (`POST /employees/import`, dry run, template); Ethiopian holidays (server/src/holidays.js, `POST /holidays/preload`).
   - UI for all of it in client/src/pages/Hr.jsx, used by Mine.jsx, Team.jsx, Employees.jsx, Settings.jsx.
@@ -75,3 +75,11 @@
   - Data findings for HR (not changed): 43 of 47 staff have no department; ~10 reader people never/rarely punch (former staff?) -> absent streak 19; 65 overtime approvals pending from backfilled history; 449 exceptions are history (685 single-punch days: staff often punch in only).
   - UI not checked visually in a browser yet. Cloud deployment (Phase 4 of the brief) not started: needs hosting choice + accounts; design = cloud server + managed Postgres + office "reader relay" (ISAPI fetch -> /api/devices/push).
 - 2026-12-07: Test data removed at the user's request (backup first: C:\Users\TE\Downloads\trade-ethiopia-attendance-backups\before-test-cleanup-2026-12-07.dump). Deleted accounts Ak1234, ab123, ab23, 67ygn, am12 with 39 attendance days, 5 imported test punches, leave, balances, notifications, history; ADMIN's test leave (id 2) and correction (id 1); 22 audit rows (trigger disabled and re-enabled in the same transaction). Departments kept (user: they are the real ones). Now: 42 staff, all from the reader, none with a department.
+
+## 7 Dec 2026 (later)
+
+- Removed Month close and payroll (FR-64) entirely; overtime approval kept without pay wording.
+- Dashboard: Latest check-ins one per person with search/sort/paging; person page /people/:id; notifications can be cleared (soft, `cleared_at`).
+- Fixes: phone check-ins excluded from the missing_in guess; duplicate punch at day-search boundary in reader fetch.
+- Break out / break in added (punch order + schedule break); long breaks reported; Excel columns. Schema applied on the live DB by the watching dev server.
+- 471 server checks pass; client builds. Browser check still to do. Past days not yet recalculated for breaks (44 would change).

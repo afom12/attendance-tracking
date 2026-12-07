@@ -8,8 +8,8 @@ import Employees from './pages/Employees.jsx';
 import { Reports, LeaveCalendar } from './pages/Reports.jsx';
 import Settings from './pages/Settings.jsx';
 import Notifications from './pages/Notifications.jsx';
+import Person from './pages/Person.jsx';
 import Dashboard from './pages/Dashboard.jsx';
-import Months from './pages/Months.jsx';
 
 const TEAM = ['supervisor', 'hr', 'admin', 'management'], DECIDE = ['supervisor', 'hr', 'admin', 'management'], HR = ['hr', 'admin'];
 const NAV = [
@@ -28,7 +28,6 @@ const NAV = [
     { to: '/exceptions', label: 'Exceptions', icon: 'alert', roles: HR, count: 'exceptions' },
     { to: '/employees', label: 'Employees', icon: 'id', roles: HR, count: 'people' },
     { to: '/reports', label: 'Reports', icon: 'chart', roles: TEAM },
-    { to: '/months', label: 'Month close', icon: 'lock', roles: ['hr', 'admin', 'management'] },
     { to: '/settings', label: 'Settings', icon: 'sliders', roles: HR }] },
 ];
 const ROLE = { employee: 'Employee', supervisor: 'Supervisor', hr: 'HR officer', admin: 'Administrator', management: 'Management' };
@@ -167,12 +166,12 @@ export default function App() {
           {tracked && <Route path="/attendance" element={<MyAttendance />} />}
           {tracked && <Route path="/leave" element={<MyLeave />} />}
           {can('/team') && <Route path="/team" element={<TeamToday />} />}
+          {can('/team') && <Route path="/people/:id" element={<Person />} />}
           {can('/approvals') && <Route path="/approvals" element={<Approvals user={user} onDone={loadCounts} />} />}
           {can('/exceptions') && <Route path="/exceptions" element={<Exceptions />} />}
           {can('/employees') && <Route path="/employees" element={<Employees user={user} />} />}
           {can('/leave-calendar') && <Route path="/leave-calendar" element={<LeaveCalendar />} />}
           {can('/reports') && <Route path="/reports" element={<Reports />} />}
-          {can('/months') && <Route path="/months" element={<Months user={user} />} />}
           {can('/settings') && <Route path="/settings" element={<Settings />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

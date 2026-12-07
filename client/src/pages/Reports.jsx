@@ -56,7 +56,7 @@ function AttendanceReport({ onSwitch }) {
   const rows = data?.rows;
   const open = rows?.reduce((n, r) => n + r.open_exceptions, 0) || 0;
   return (
-    <Page wide title={t('Reports')} hint={`${fmtDate(from)} to ${fmtDate(to)}. The Excel file adds late minutes, half days and unpaid leave for payroll.`}
+    <Page wide title={t('Reports')} hint={`${fmtDate(from)} to ${fmtDate(to)}. The Excel file adds late minutes, half days and unpaid leave.`}
       actions={<><button onClick={onSwitch}>Leave balances</button><a className="button primary" href={`/api/reports/monthly.xlsx?${qs}`}><Icon name="download" />Download Excel</a></>}>
       <div className="filters">
         <button className={period === 'this' ? 'on' : ''} onClick={() => setPeriod('this')}>This month</button>
@@ -68,7 +68,7 @@ function AttendanceReport({ onSwitch }) {
         </>}
         <select value={dept} onChange={e => setDept(e.target.value)} aria-label="Department"><option value="">All departments</option>{setup?.departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select>
       </div>
-      {open > 0 && <p className="notice" style={{ marginBottom: '1.5rem' }}>{open} {open === 1 ? 'day still has' : 'days still have'} an open exception in this period. Clear them before using these numbers for payroll.</p>}
+      {open > 0 && <p className="notice" style={{ marginBottom: '1.5rem' }}>{open} {open === 1 ? 'day still has' : 'days still have'} an open exception in this period. Clear them before relying on these numbers.</p>}
       {rows?.length ? (
         <div className="table-wrap"><table>
           <thead><tr><th>{t('Name')}</th><th className="num">Days worked</th><th className="num">Late</th><th className="num">Absent</th><th className="num">On leave</th><th className="num">Hours</th><th className="num">Overtime</th></tr></thead>
