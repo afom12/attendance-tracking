@@ -65,7 +65,7 @@ function PasswordCard({ name, id, password, onDone }) {
 
 function Profile({ emp, setup, user, rules, onSaved }) {
   const { fmtDate } = usePrefs();
-  const [f, setF] = useState({ employee_no: '', full_name: '', email: '', phone: '', role: 'employee', department_id: '', hire_date: todayISO(), fingerprint_id: '', password: '', on_probation: true, track_attendance: true, ...emp });
+  const [f, setF] = useState({ employee_no: '', full_name: '', email: '', phone: '', role: 'employee', department_id: '', hire_date: todayISO(), fingerprint_id: '', job_title: '', password: '', on_probation: true, track_attendance: true, ...emp });
   const months = +(rules?.probation_months || 2);
   const act = useAction();
   const set = k => e => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
@@ -81,7 +81,10 @@ function Profile({ emp, setup, user, rules, onSaved }) {
         <Field label="Started work on"><input type="date" value={f.hire_date || ''} onChange={set('hire_date')} /></Field>
         <Field label="Phone"><input value={f.phone || ''} onChange={set('phone')} /></Field>
       </div>
-      <Field label="Email"><input type="email" value={f.email || ''} onChange={set('email')} /></Field>
+      <div className="two">
+        <Field label="Job position"><input value={f.job_title || ''} onChange={set('job_title')} maxLength={100} placeholder="For example: Accountant" /></Field>
+        <Field label="Email"><input type="email" value={f.email || ''} onChange={set('email')} /></Field>
+      </div>
       {!emp && <Field label="Starting password"><PasswordInput value={f.password} onChange={set('password')} autoComplete="new-password" placeholder="Leave empty to get one made for you" /><small>At least 6 characters. You will see it once more after saving.</small></Field>}
       {!emp && <div>
         <label className="check"><input type="checkbox" checked={f.on_probation} onChange={set('on_probation')} /> Starts on probation ({plural(months, 'month')})</label>

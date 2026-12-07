@@ -30,7 +30,10 @@ const env = { ...process.env, PGPASSWORD: decodeURIComponent(local.password) };
 execFileSync(bin + 'pg_dump', ['-Fc', '-h', local.hostname, '-p', local.port || '5432', '-U', decodeURIComponent(local.username), '-f', file, local.pathname.slice(1)], { env, stdio: 'inherit' });
 console.log('Copy of this computer\'s data: ' + file);
 try {
-  execFileSync(bin + 'pg_restore', ['--no-owner', '--no-acl', '--clean', '--if-exists', '-d', cloud, file], { stdio: 'inherit' });
+  // Neon's pooled address ("-pooler") hands each statement to any connection; a restore needs one
+  // steady session, so it goes to the direct address of the same database.
+  const direct = new URL(cloud); direct.hostname = direct.hostname.replace('-pooler.', '.');
+  execFileSync(bin + 'pg_restore', ['--no-owner', '--no-acl', '--clean', '--if-exists', '-d', direct.toString(), file], { stdio: 'inherit' });
 } catch (e) {
   console.warn('pg_restore reported problems (often harmless version notes). The counts below show whether the data arrived.');
 }

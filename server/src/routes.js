@@ -11,6 +11,8 @@ import { ABSENT_STREAK } from './alerts.js';
 import { approversOf, canDecide, NO_APPROVER } from './approvals.js';
 import { receive, receiveHik, contact, devicesHealth, localIp, probe, recordReach, sealSecret, pullReader, readerPeople } from './devices.js';
 import { backupStatus, backupNow, verifyNow } from './backup.js';
+import { monthReport, STATUS_FILTERS, isMonth } from './monthReport.js';
+import { monthWorkbook, personPdf, summaryPdf, monthTitle } from './monthExport.js';
 import { loginLimiter, passwordLimiter, refuseDevice, setSessionCookie, clearSessionCookie, cleanBody, idParam } from './security.js';
 
 export const api = express.Router();
@@ -28,7 +30,7 @@ const pickPassword = typed => {
   return String(typed);
 };
 const EMP_COLS = `e.id, e.employee_no, e.full_name, e.email, e.phone, e.role, e.department_id, e.shift_id,
-  e.hire_date, e.active, e.fingerprint_id, d.name AS department,
+  e.hire_date, e.active, e.fingerprint_id, d.name AS department, e.job_title,
   e.employment_status, e.probation_end, e.confirmed_on, e.left_on, e.left_reason, e.track_attendance`;
 // Why someone stopped working here. Kept as a list so reports can count them.
 const LEAVING_REASONS = ['Resigned', 'Contract ended', 'Dismissed', 'Retired', 'Probation not confirmed', 'Stopped coming to work', 'Died', 'Other'];
@@ -185,6 +187,7 @@ async function createEmployee(body, user) {
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
     [...f, await bcrypt.hash(temp, 10), probation ? 'probation' : 'permanent', probationEnd]);
   if (req.body.track_attendance === false) await q('UPDATE employees SET track_attendance=false WHERE id=$1', [e.id]);
+  if (typeof req.body.job_title === 'string') await q('UPDATE employees SET job_title=$2 WHERE id=$1', [e.id, req.body.job_title.trim().slice(0, 100) || null]);
   await employmentEvent(e.id, 'hired', f[7] || today(), probation ? `On probation until ${probationEnd}` : 'Permanent from the start', req.user);
   await linkPunches(e.id, f[8]);
   await audit(req.user, 'create', 'employee', e.id, null, { employee_no: f[0], full_name: f[1], role: f[4], employment_status: probation ? 'probation' : 'permanent' });
@@ -206,6 +209,7 @@ api.put('/employees/:id', HR, wrap(async (req, res) => {
     await q('UPDATE employees SET track_attendance=$2 WHERE id=$1', [old.id, req.body.track_attendance]);
     await processDay(old.id, today());   // today's "not in yet" appears or disappears at once
   }
+  if (typeof req.body.job_title === 'string') await q('UPDATE employees SET job_title=$2 WHERE id=$1', [old.id, req.body.job_title.trim().slice(0, 100) || null]);
   await linkPunches(old.id, f[8]);
   delete old.password_hash;
   await audit(req.user, 'update', 'employee', old.id, old, req.body);
@@ -608,14 +612,14 @@ async function setManual(user, empId, date, { check_in, check_out, status, note 
     r = { check_in: null, check_out: null, status, late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0 };
   }
   const ot = overtimeFields(old, r.overtime_min, s);
-  const br = [r.break_out ?? null, r.break_in ?? null, r.break_min ?? 0, r.long_break_min ?? 0];
+  const br = [r.break_out ?? null, r.break_in ?? null, r.break_min ?? 0, r.long_break_min ?? 0, r.break_count ?? 0];
   const row = await q1(`INSERT INTO attendance (employee_id, date, check_in, check_out, status, late_min, early_min, worked_min, overtime_min, flag, manual, note,
-      leave_part, excused_min, overtime_status, overtime_ok_min, overtime_by, overtime_note, break_out, break_in, break_min, long_break_min)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,true,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+      leave_part, excused_min, overtime_status, overtime_ok_min, overtime_by, overtime_note, break_out, break_in, break_min, long_break_min, break_count)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,true,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
     ON CONFLICT (employee_id, date) DO UPDATE SET check_in=$3, check_out=$4, status=$5, late_min=$6, early_min=$7,
       worked_min=$8, overtime_min=$9, flag=NULL, manual=true, note=$10, leave_part=$11, excused_min=$12,
       overtime_status=$13, overtime_ok_min=$14, overtime_by=$15, overtime_note=$16,
-      break_out=$17, break_in=$18, break_min=$19, long_break_min=$20 RETURNING *`,
+      break_out=$17, break_in=$18, break_min=$19, long_break_min=$20, break_count=$21 RETURNING *`,
     [empId, date, r.check_in, r.check_out, r.status, r.late_min, r.early_min, r.worked_min, r.overtime_min, note,
      part, inMin != null ? ctx.excused : 0, ot.overtime_status, ot.overtime_ok_min, ot.overtime_by, ot.overtime_note, ...br]);
   await audit(user, action, 'attendance', row.id, old, row);
@@ -961,6 +965,62 @@ async function monthlyRows(user, query) {
 }
 const REPORT = allow('supervisor', 'hr', 'admin', 'management');
 api.get('/reports/monthly', REPORT, wrap(async (req, res) => res.json(await monthlyRows(req.user, req.query))));
+// ---------- Monthly activity: each person's month, day by day (Reports > Monthly activity) ----------
+// Same permission as the other reports; supervisors see only their own departments.
+const STATUS_TEXT = { all: 'everyone', late: 'late at least once', absent: 'absent at least once', leave: 'on leave at least once',
+  missing: 'with a missing check-in or check-out', corrected: 'with days corrected by HR', breaks: 'with long or unfinished breaks', attention: 'needing attention' };
+async function monthQuery(req) {
+  const qy = { ...req.query };
+  if (qy.month != null && !isMonth(qy.month)) fail(400, 'Choose a month, for example 2026-12');
+  if (qy.status && !STATUS_FILTERS.includes(qy.status)) fail(400, 'Unknown status filter');
+  const depts = await visibleDepartments(req.user);
+  return { qy, depts };
+}
+async function filtersText(r, qy) {
+  const dept = +qy.department_id ? (await q1('SELECT name FROM departments WHERE id=$1', [+qy.department_id]))?.name : null;
+  return [monthTitle(r.month), dept ? `department ${dept}` : 'all departments', `people ${STATUS_TEXT[r.status]}`,
+    qy.search?.trim() ? `name or ID containing "${qy.search.trim()}"` : null, +qy.employee_id ? 'one person' : null].filter(Boolean).join(', ');
+}
+const runMonth = (depts, qy, opts) => monthReport(depts, qy, opts);   // no departments to see = nobody listed
+api.get('/reports/month', REPORT, wrap(async (req, res) => {
+  const { qy, depts } = await monthQuery(req);
+  res.json(await runMonth(depts, qy));
+}));
+api.get('/reports/month/:id', REPORT, wrap(async (req, res) => {
+  if (!(await canSee(req.user, req.params.id))) fail(403, 'Not allowed');
+  const { qy, depts } = await monthQuery(req);
+  const r = await runMonth(depts, { month: qy.month, employee_id: req.params.id }, { withDays: true });
+  if (!r.people.length) fail(404, 'No attendance is recorded for this person in this month');
+  const { people, ...head } = r;
+  res.json({ ...head, ...people[0] });
+}));
+// Excel: the filtered summary plus every day of every person in it (one person with employee_id).
+api.get('/reports/month.xlsx', REPORT, wrap(async (req, res) => {
+  const { qy, depts } = await monthQuery(req);
+  if (+qy.employee_id && !(await canSee(req.user, +qy.employee_id))) fail(403, 'Not allowed');
+  const r = await runMonth(depts, qy, { withDays: true }), filters = await filtersText(r, qy);
+  const wb = await monthWorkbook(r, filters);
+  await audit(req.user, 'export', 'report', null, null, { report: 'monthly-activity', format: 'xlsx', month: r.month, filters, people: r.people.length });
+  const who = +qy.employee_id && r.people[0] ? '_' + r.people[0].employee.employee_no.replace(/[^\w-]/g, '') : '';
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="attendance_activity_${r.month}${who}.xlsx"`);
+  await wb.xlsx.write(res); res.end();
+}));
+// PDF: one person's month (employee_id) or the summary of everyone in the selection.
+api.get('/reports/month.pdf', REPORT, wrap(async (req, res) => {
+  const { qy, depts } = await monthQuery(req);
+  const one = +qy.employee_id;
+  if (one && !(await canSee(req.user, one))) fail(403, 'Not allowed');
+  const r = await runMonth(depts, qy, { withDays: !!one }), filters = await filtersText(r, qy);
+  if (one && !r.people.length) fail(404, 'No attendance is recorded for this person in this month');
+  const doc = one ? personPdf(r.people[0], r) : summaryPdf(r, filters);
+  await audit(req.user, 'export', 'report', null, null, { report: 'monthly-activity', format: 'pdf', month: r.month, filters, people: r.people.length });
+  const who = one ? '_' + r.people[0].employee.employee_no.replace(/[^\w-]/g, '') : '';
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="attendance_activity_${r.month}${who}.pdf"`);
+  doc.pipe(res); doc.end();
+}));
+
 api.get('/reports/monthly.xlsx', REPORT, wrap(async (req, res) => {
   const { from, to, rows } = await monthlyRows(req.user, req.query);
   const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Attendance');

@@ -52,7 +52,7 @@ const half = { ...sched, end_min: 750 };                                 // afte
 sp = splitPunches(day('08:45', '12:30', '13:10'), half);
 check('with afternoon leave there is no break to come back from: the last punch is the departure', hm(sp.outAt) === '13:10', view(sp));
 
-check('no breaks gives empty break figures', JSON.stringify(breakFigures([], sched, s)) === JSON.stringify({ break_out: null, break_in: null, break_min: 0, long_break_min: 0 }), breakFigures([], sched, s));
+check('no breaks gives empty break figures', JSON.stringify(breakFigures([], sched, s)) === JSON.stringify({ break_out: null, break_in: null, break_min: 0, long_break_min: 0, break_count: 0 }), breakFigures([], sched, s));
 
 console.log(failed ? `\n${failed} FAILED` : '\nAll checks passed');
 process.exit(failed ? 1 : 0);

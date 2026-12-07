@@ -87,3 +87,11 @@
 - Deployed on the office laptop (deploy/windows/*, README there). Verified: page loads at localhost, 192.168.1.7 and TradeEthiopia; login path reaches auth (401 for a wrong user); no config warnings. Not verified: a real login from another device, reboot autostart.
 
 - Vercel preparation done and checked locally: all tests pass, also with TZ=UTC; scratch e2e (api/index.mjs app, cron secret, relay with fake reader -> 2 punches arrive). Office server restarted on the new code (stop script fixed: stop-attendance.ps1).
+
+- Deployed to Vercel + Neon; office laptop switched to relay. Pending: plug reader cable and confirm relay log shows punches; decide Hobby vs Pro.
+- 7 Dec 16:52: relay verified with the real reader (USB adapter back, 192.168.100.232): fetched 20 since 10:50, 10 new; cloud has 37 punches today, newest 15:51; reader last contact updated.
+
+## 7 Dec 2026 — Monthly activity report
+- Done: Reports > Monthly activity (month/year, department, status, name/ID search; summary with attention flags; person view with info, month stats, break stats, day-by-day table incl. break-out/break-in; Excel, PDF, print). Job position field on employees.
+- Tests: 7 files, 524 server checks pass; client build passes. Not yet checked in a browser; not yet deployed (push + merge, Vercel redeploys).
+- Known limit: a single mid-day punch cannot be told apart from leaving early, so "missing break-out" is not detectable; shown as "went out, no return punched" / "no break punched".
