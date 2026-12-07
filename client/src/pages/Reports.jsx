@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useLoad, usePrefs, Page, Empty, Icon, hours, todayISO } from '../lib.jsx';
+import { MonthActivity } from './MonthActivity.jsx';
 
 const monthRange = offset => {
   const [y, m] = todayISO().split('-').map(Number);
@@ -9,7 +10,7 @@ const monthRange = offset => {
 };
 
 // Leave taken and left for every person, per leave type, for a year.
-function LeaveBalances({ onSwitch }) {
+function LeaveBalances({ switcher }) {
   const [year, setYear] = useState(+todayISO().slice(0, 4));
   const [dept, setDept] = useState('');
   const [setup] = useLoad('/setup');
@@ -19,7 +20,7 @@ function LeaveBalances({ onSwitch }) {
   const types = data?.types.filter(x => !annualOnly || x.is_annual) || [];
   return (
     <Page wide title="Leave balances" hint={`${year}. Days taken and days left for each person. ${annualOnly ? 'Showing annual leave; choose All leave types for the rest.' : ''}`}
-      actions={<><button onClick={onSwitch}>Attendance report</button><a className="button primary" href={`/api/reports/leave.xlsx?${qs}`}><Icon name="download" />Download Excel</a></>}>
+      actions={<>{switcher}<a className="button primary" href={`/api/reports/leave.xlsx?${qs}`}><Icon name="download" />Download Excel</a></>}>
       <div className="filters">
         <button className={annualOnly ? 'on' : ''} onClick={() => setAnnualOnly(true)}>Annual leave</button>
         <button className={!annualOnly ? 'on' : ''} onClick={() => setAnnualOnly(false)}>All leave types</button>
@@ -39,12 +40,16 @@ function LeaveBalances({ onSwitch }) {
   );
 }
 
-export function Reports() {
+const REPORTS = [['attendance', 'Attendance summary'], ['activity', 'Monthly activity'], ['leave', 'Leave balances']];
+export function Reports({ user }) {
   const [which, setWhich] = useState('attendance');
-  return which === 'leave' ? <LeaveBalances onSwitch={() => setWhich('attendance')} /> : <AttendanceReport onSwitch={() => setWhich('leave')} />;
+  // Buttons for the other reports, shown with each report's own actions.
+  const switcher = REPORTS.filter(([k]) => k !== which).map(([k, l]) => <button key={k} onClick={() => setWhich(k)}>{l}</button>);
+  if (which === 'activity') return <MonthActivity user={user} switcher={switcher} />;
+  return which === 'leave' ? <LeaveBalances switcher={switcher} /> : <AttendanceReport switcher={switcher} />;
 }
 
-function AttendanceReport({ onSwitch }) {
+function AttendanceReport({ switcher }) {
   const { t, fmtDate } = usePrefs();
   const [period, setPeriod] = useState('this');
   const [custom, setCustom] = useState(monthRange(0));
@@ -57,7 +62,7 @@ function AttendanceReport({ onSwitch }) {
   const open = rows?.reduce((n, r) => n + r.open_exceptions, 0) || 0;
   return (
     <Page wide title={t('Reports')} hint={`${fmtDate(from)} to ${fmtDate(to)}. The Excel file adds late minutes, half days and unpaid leave.`}
-      actions={<><button onClick={onSwitch}>Leave balances</button><a className="button primary" href={`/api/reports/monthly.xlsx?${qs}`}><Icon name="download" />Download Excel</a></>}>
+      actions={<>{switcher}<a className="button primary" href={`/api/reports/monthly.xlsx?${qs}`}><Icon name="download" />Download Excel</a></>}>
       <div className="filters">
         <button className={period === 'this' ? 'on' : ''} onClick={() => setPeriod('this')}>This month</button>
         <button className={period === 'last' ? 'on' : ''} onClick={() => setPeriod('last')}>Last month</button>

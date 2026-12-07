@@ -171,7 +171,7 @@ export default function App() {
           {can('/exceptions') && <Route path="/exceptions" element={<Exceptions />} />}
           {can('/employees') && <Route path="/employees" element={<Employees user={user} />} />}
           {can('/leave-calendar') && <Route path="/leave-calendar" element={<LeaveCalendar />} />}
-          {can('/reports') && <Route path="/reports" element={<Reports />} />}
+          {can('/reports') && <Route path="/reports" element={<Reports user={user} />} />}
           {can('/settings') && <Route path="/settings" element={<Settings />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

@@ -46,7 +46,7 @@ export function breakFigures(breaks, sched, s) {
   const allowed = sched && sched.break_start != null ? sched.break_end - sched.break_start : 0;
   const long = main?.in ? span(main) - allowed : 0;
   return { break_out: main?.out ?? null, break_in: main?.in ?? null, break_min: away,
-           long_break_min: long > +(s?.grace_min ?? 0) ? long : 0 };
+           long_break_min: long > +(s?.grace_min ?? 0) ? long : 0, break_count: breaks.length };
 }
 
 // The breaks punched between an arrival and a departure HR typed in: the real punches strictly between
@@ -123,12 +123,16 @@ export function overtimeFields(old, minutes, s) {
   return { overtime_status: 'pending', overtime_ok_min: 0, overtime_by: null, overtime_note: null };
 }
 
-export async function processDay(empId, date, s) {
+// What one person's day is by the rules, without saving anything. Used by processDay (which saves it)
+// and by the monthly report for a working day the scheduler has not recorded yet.
+// Returns null for no such person; { existing, manual: true } for a day HR set by hand;
+// otherwise { existing, r, part, ctx } where r is null when there is nothing to record (day off, not employed).
+export async function computeDay(empId, date, s) {
   s = s || await getSettings();
   const emp = await q1('SELECT id, hire_date, active, left_on, track_attendance FROM employees WHERE id=$1', [empId]);
   if (!emp) return null;
   const existing = await q1('SELECT * FROM attendance WHERE employee_id=$1 AND date=$2', [empId, date]);
-  if (existing?.manual) return existing;           // HR edits are never overwritten
+  if (existing?.manual) return { existing, manual: true };   // HR edits are never overwritten
   const nowL = local(new Date());
   const ctx = await dayContext(empId, date), sched = ctx.sched;
   const rows = await q('SELECT punched_at, source FROM punches WHERE employee_id=$1 AND punched_at >= $2 AND punched_at < $3 ORDER BY punched_at',
@@ -161,20 +165,31 @@ export async function processDay(empId, date, s) {
     else if (!sched || date > nowL.date || (emp.hire_date && date < emp.hire_date) ||
              (!emp.active && (!emp.left_on || date > emp.left_on)) || !emp.track_attendance) status = null;
     else status = dayOver ? 'absent' : 'not_in';
-    if (!status) { if (existing) await q('DELETE FROM attendance WHERE id=$1', [existing.id]); return null; }
+    if (!status) return { existing, r: null, ctx };
     r = { check_in: null, check_out: null, status, late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0, flag: null };
   }
-  const part = r.status === 'leave' || r.status === 'holiday' ? 0 : ctx.leavePart, ot = overtimeFields(existing, r.overtime_min, s);
+  const part = r.status === 'leave' || r.status === 'holiday' ? 0 : ctx.leavePart;
+  return { existing, r, part, ctx };
+}
+
+export async function processDay(empId, date, s) {
+  s = s || await getSettings();
+  const c = await computeDay(empId, date, s);
+  if (!c) return null;
+  if (c.manual) return c.existing;
+  const { existing, r, part, ctx } = c;
+  if (!r) { if (existing) await q('DELETE FROM attendance WHERE id=$1', [existing.id]); return null; }
+  const ot = overtimeFields(existing, r.overtime_min, s);
   return q1(`INSERT INTO attendance (employee_id, date, check_in, check_out, status, late_min, early_min, worked_min, overtime_min, flag,
-                 leave_part, excused_min, overtime_status, overtime_ok_min, overtime_by, overtime_note, break_out, break_in, break_min, long_break_min)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+                 leave_part, excused_min, overtime_status, overtime_ok_min, overtime_by, overtime_note, break_out, break_in, break_min, long_break_min, break_count)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
              ON CONFLICT (employee_id, date) DO UPDATE SET check_in=$3, check_out=$4, status=$5, late_min=$6,
                early_min=$7, worked_min=$8, overtime_min=$9, flag=$10, leave_part=$11, excused_min=$12,
                overtime_status=$13, overtime_ok_min=$14, overtime_by=$15, overtime_note=$16,
-               break_out=$17, break_in=$18, break_min=$19, long_break_min=$20 RETURNING *`,
+               break_out=$17, break_in=$18, break_min=$19, long_break_min=$20, break_count=$21 RETURNING *`,
     [empId, date, r.check_in, r.check_out, r.status, r.late_min, r.early_min, r.worked_min, r.overtime_min, r.flag,
      part, ctx.excused, ot.overtime_status, ot.overtime_ok_min, ot.overtime_by, ot.overtime_note,
-     r.break_out ?? null, r.break_in ?? null, r.break_min ?? 0, r.long_break_min ?? 0]);
+     r.break_out ?? null, r.break_in ?? null, r.break_min ?? 0, r.long_break_min ?? 0, r.break_count ?? 0]);
 }
 
 export async function processRange(from, to, empIds) {

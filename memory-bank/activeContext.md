@@ -1,6 +1,8 @@
 # Active context
 
-**Current focus**: Stakeholder brief (7 Dec 2026): dashboard redesign + data consistency done; next: HR data clean-up, history policy for exceptions/overtime, cloud deployment (waiting for hosting choice).
+**Current focus**: Live on Vercel + Neon with the office relay. Monthly activity report (Reports > Monthly activity) built and tested, not yet pushed/deployed. Open: recalculate history with the break rule (user decision), Hobby vs Pro, private repo.
+
+**Monthly activity report (7 Dec 2026)**: server/src/monthReport.js (days, totals, attention, filters; unrecorded past working days worked out with engine computeDay, not saved), server/src/monthExport.js (Excel 3 sheets, PDF person/summary via pdfkit), routes GET /reports/month, /reports/month/:id, /reports/month.xlsx, /reports/month.pdf (REPORT + canSee, exports audited). Client pages/MonthActivity.jsx, Reports.jsx switcher. New columns employees.job_title, attendance.break_count. Days recorded before break tracking show "not analysed"; HR button recalculates the month. Test test/monthreport.js (53 checks). Info only, no pay maths.
 
 **Done 7 Dec 2026 (after commit 31556ae)**:
 
@@ -50,3 +52,5 @@
 **Deployed 7 Dec 2026 (office computer, user choice)**: runs on this laptop (hostname TradeEthiopia), production mode, http://TradeEthiopia:4000 or http://192.168.1.7:4000 on the office Wi-Fi. Startup-folder shortcut -> deploy/windows/start-hidden.vbs -> start-attendance.cmd (starts PG18 if needed, restarts the server on exit, logs/ folder). Daily backups on (BACKUP_DIR, PG_BIN in server/.env). Not admin, so no Windows service. Laptop sleeps after 3 h (user to change). Cloud deployment still open.
 
 **Vercel (lead decision, 7 Dec 2026)**: code ready, not deployed. server/src/app.js (app, no listen/timers; initDb lazily per instance), jobs.js tick(), /api/cron/tick (CRON_SECRET, 404 otherwise), index.js = office runner. api/index.mjs + vercel.json (fra1, rewrites, daily cron 21:00 UTC) + .vercelignore. relay/relay.mjs: reader ISAPI -> cloud /api/devices/push every 2 min, tick every 5 min; deploy/windows/start-relay*.  Leave documents now max 3 MB (Vercel 4.5 MB body). DB time zone set to Africa/Addis_Ababa in initDb. Secrets in server/.env.cloud (gitignored). Migration: server/scripts/copy-to-cloud.js. Guide: deploy/VERCEL.md. Waiting on: Vercel account + Neon DB (user/lead), plan choice (Hobby is non-commercial).
+
+**LIVE ON VERCEL (7 Dec 2026, 16:43)**: https://attendance-tracking-dusky.vercel.app (Hobby plan, project attendance-tracking, team afomiyas-projects). Neon Postgres 18, Frankfurt, pooled URL (DATABASE_URL). Data copied 13:38 UTC with scripts/copy-to-cloud.js: all counts equal (43 employees, 2974 punches, 3528 days). Checked: /api/me 401, cron tick 404 without / 200 with secret, login path 401. Office laptop: old server stopped, Startup shortcut now "Attendance relay" -> start-relay-hidden.vbs; relay/state.json seeded from 11:00 EAT (last local fetch 11:10). Relay not yet verified against the real reader (USB Ethernet unplugged). Local DB on 5433 kept as a fallback copy, no longer updated.

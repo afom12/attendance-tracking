@@ -156,6 +156,10 @@ ALTER TABLE attendance ADD COLUMN IF NOT EXISTS break_out timestamptz;
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS break_in timestamptz;
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS break_min int NOT NULL DEFAULT 0;
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS long_break_min int NOT NULL DEFAULT 0;
+-- How many times the person went out between arrival and departure (0 = no break punched).
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS break_count int NOT NULL DEFAULT 0;
+-- The person's job, shown on reports (free text, e.g. "Accountant").
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS job_title text;
 UPDATE attendance SET overtime_status = 'pending' WHERE overtime_min > 0 AND overtime_status IS NULL;
 -- Permission for a few hours inside a working day.
 CREATE TABLE IF NOT EXISTS permissions (
