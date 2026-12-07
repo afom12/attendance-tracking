@@ -55,7 +55,7 @@ export function Documents({ request, canAdd, canRemove, onChange }) {
   const add = e => {
     const file = e.target.files[0]; e.target.value = '';
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) return act.setError('The file is larger than 5 MB. Take a smaller photo or scan.');
+    if (file.size > 3 * 1024 * 1024) return act.setError('The file is larger than 3 MB. Take a smaller photo or scan.');
     act.run(async () => { await api('/leave/requests/' + request.id + '/attachments', { method: 'POST', body: { name: file.name, data: await fileToBase64(file) } }); changed(); });
   };
   const remove = f => act.run(async () => { await api('/leave/requests/' + request.id + '/attachments/' + f.id, { method: 'DELETE' }); changed(); });
@@ -66,7 +66,7 @@ export function Documents({ request, canAdd, canRemove, onChange }) {
       {files && !files.length && !canAdd && <small>No document attached.</small>}
       {canAdd && (files?.length || 0) < 5 && <label className="button quiet doc-add"><Icon name="plus" />{act.busy ? 'Sending…' : 'Add a document'}
         <input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" onChange={add} disabled={act.busy} hidden /></label>}
-      {canAdd && <small>PDF, JPG or PNG, up to 5 MB.</small>}
+      {canAdd && <small>PDF, JPG or PNG, up to 3 MB.</small>}
       <ErrorNote>{act.error}</ErrorNote>
     </div>
   );
@@ -109,7 +109,7 @@ export function OvertimeApprovals({ rows, onDone }) {
   if (!rows?.length) return null;
   return (<>
     <h2>Overtime</h2>
-    <p className="hint" style={{ marginBottom: '1rem' }}>Time worked after the end of the day. It counts for pay only when approved; you can approve part of it.</p>
+    <p className="hint" style={{ marginBottom: '1rem' }}>Time worked after the end of the day. It counts only when approved; you can approve part of it.</p>
     <ul className="list">{rows.map(o => (
       <li key={o.id}><Avatar name={o.full_name} />
         <div className="grow"><strong>{o.full_name} stayed {o.overtime_min} minutes after the end of the day</strong>
@@ -140,7 +140,7 @@ export function StandIn({ user }) {
           <small>{fmtDate(g.start_date)} to {fmtDate(g.end_date)}{g.reason ? ' · ' + g.reason : ''}{g.start_date > todayISO() ? ' · not started yet' : ''}</small></div>
           {(g.from_id === user.id || isHr) && <button className="quiet" onClick={() => end(g.id)} disabled={act.busy}>End it</button>}</li>))}</ul>}
       {!open ? <button onClick={() => setOpen(true)}><Icon name="users" />Choose a stand-in</button> : (
-        <form className="card month-form form" onSubmit={submit}>
+        <form className="card card-form form" onSubmit={submit}>
           {isHr && <Field label="Who is away?"><select value={f.from_id} onChange={e => setF({ ...f, from_id: +e.target.value })}>
             {people?.map(p => <option key={p.id} value={p.id}>{p.id === user.id ? 'Me' : p.full_name}</option>)}</select></Field>}
           <Field label="Who decides in their place?"><select value={f.to_id} onChange={e => setF({ ...f, to_id: +e.target.value })} required>
@@ -223,13 +223,13 @@ export function EthiopianHolidays({ onDone }) {
   const act = useAction();
   const add = () => act.run(async () => { setResult(await api('/holidays/preload', { method: 'POST', body: { year } })); onDone(); });
   return (
-    <div className="card month-form">
+    <div className="card card-form">
       <strong>Ethiopian public holidays</strong>
       <p className="hint">Adds the holidays with a fixed date in the Ethiopian calendar, and Good Friday and Easter, for the year you choose.</p>
       <div className="inline"><select value={year} onChange={e => { setYear(+e.target.value); setResult(null); }} aria-label="Year">{[thisYear, thisYear + 1].map(y => <option key={y} value={y}>{y}</option>)}</select>
         <button onClick={add} disabled={act.busy}><Icon name="plus" />{act.busy ? 'Adding…' : 'Add the holidays for ' + year}</button></div>
       <ErrorNote>{act.error}</ErrorNote>
-      {result && <p className="ok" role="status">{result.added.length ? result.added.length + ' holidays added.' : 'They were already in the list.'}{result.closed.length ? ' ' + result.closed.length + ' fall in a closed month and were left out.' : ''}</p>}
+      {result && <p className="ok" role="status">{result.added.length ? result.added.length + ' holidays added.' : 'They were already in the list.'}</p>}
       {result && <p className="notice" style={{ marginBottom: 0 }}>Still to add by hand when the dates are announced: {result.announced.join(', ')}.</p>}
     </div>
   );

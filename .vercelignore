@@ -1,0 +1,16 @@
+# Never upload secrets, logs, backups or local-only folders to Vercel.
+.env
+**/.env
+**/.env.*
+!**/.env.example
+logs
+backups
+*.dump
+memory-bank
+.claude
+.vscode
+deploy
+relay/.env
+relay/state.json
+**/node_modules
+client/dist

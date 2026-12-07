@@ -110,18 +110,14 @@ a.stat.kpi:hover { transform: translateY(-2px); border-color: var(--line-strong)
 .pulse.wait { background: var(--soft); opacity: .45; }
 a.tag { text-decoration: none; }
 
-/* HR workflow: month close, documents, bulk choices, standing in */
+/* HR workflow: documents, bulk choices, standing in */
 .list > li.wrap { flex-wrap: wrap; }
 .list .below { flex: 1 0 100%; display: flex; flex-direction: column; gap: .5rem; padding-left: 0; }
 .list > li > input[type=checkbox] { margin-right: -.2rem; }
 .list.todo { margin-bottom: 1.25rem; }
 .dot { width: .6rem; height: .6rem; border-radius: 50%; flex: none; background: var(--soft); } .dot.bad { background: var(--red-dot); }
-.month-state { display: flex; align-items: center; gap: 1rem; padding: 1.1rem 1.25rem; margin-bottom: 1.25rem; }
-.month-state > svg.i { width: 1.6rem; height: 1.6rem; flex: none; color: var(--gold); }
-.month-state.closed > svg.i { color: var(--brand); }
-.month-state .grow { flex: 1; min-width: 0; } .month-state strong { display: block; } .month-state small { display: block; margin-top: .15rem; }
-.month-form { padding: 1.1rem 1.25rem; margin-bottom: 1.25rem; display: flex; flex-direction: column; gap: .8rem; }
-.month-form p { margin: 0; }
+.card-form { padding: 1.1rem 1.25rem; margin-bottom: 1.25rem; display: flex; flex-direction: column; gap: .8rem; }
+.card-form p { margin: 0; }
 .docs { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .9rem; }
 .docs .doc { display: inline-flex; align-items: center; gap: .4rem; padding: .3rem .65rem; border: 1px solid var(--line); border-radius: 99px; background: var(--surface-2); font-size: .9rem; max-width: 100%; }
 .docs .doc a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 16rem; font-weight: 600; }
@@ -260,3 +256,34 @@ td.cell { min-width: 4.6rem; }
   .kpis.six { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .today-table th:nth-child(2), .today-table td:nth-child(2), .today-table th:nth-child(7), .today-table td:nth-child(7) { display: none; }
 }
+
+/* Latest check-ins: each row opens the person's page */
+.feed li.feed-row, .feed li:has(> .feed-link) { padding: 0; }
+.feed-link { display: flex; align-items: center; gap: .75rem; flex: 1; min-width: 0; padding: .6rem .35rem; color: inherit; text-decoration: none; border-radius: 8px; }
+.feed-link:hover, .feed-link:focus-visible { background: var(--hover, rgba(127, 127, 127, .08)); }
+.feed-search { width: 100%; margin-bottom: .6rem; }
+.feed-foot { display: flex; align-items: center; justify-content: space-between; margin: .6rem 0 0; }
+.today-table a.who, .leaders a { color: inherit; text-decoration: none; }
+.today-table a.who:hover strong, .leaders a:hover strong { text-decoration: underline; }
+
+/* One person's page */
+.person-head { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.person-head .avatar { width: 3.4rem; height: 3.4rem; font-size: 1.1rem; }
+.person-head h1 { margin: 0; }
+.person-grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 1.25rem; margin-top: 1.25rem; }
+.person-grid > .card { padding: 1.1rem 1.25rem; }
+.person-grid h2 { font-size: 1rem; margin: 0 0 .8rem; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: .45rem 1rem; margin: 0; }
+.facts dt { color: var(--soft); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.mini-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: .75rem; }
+.mini-stats div { border: 1px solid var(--line); border-radius: 10px; padding: .6rem .75rem; }
+.mini-stats b { display: block; font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.mini-stats small { color: var(--soft); }
+.person-grid .span-4 { grid-column: span 4; } .person-grid .span-8 { grid-column: span 8; }
+@media (max-width: 900px) { .person-grid .span-4, .person-grid .span-8 { grid-column: span 12; } }
+
+/* Notifications: clear buttons */
+.notes .clear { background: none; border: 0; color: var(--soft); padding: .2rem .45rem; font-size: 1.1rem; line-height: 1; cursor: pointer; border-radius: 6px; }
+.notes .clear:hover, .notes .clear:focus-visible { color: inherit; background: rgba(127, 127, 127, .12); }
+.person-grid .late { color: var(--gold); font-weight: 600; }

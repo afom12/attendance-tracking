@@ -3,3 +3,7 @@ dist
 .env
 backups/
 *.dump
+logs/
+relay/.env
+relay/state.json
+.env.cloud

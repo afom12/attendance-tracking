@@ -68,6 +68,7 @@ check('same punch sent twice is stored once', r.saved === 0, r);
 let a = await day(abel.id, mon);
 check('first punch = in, last = out, on time', a.status === 'present' && a.late_min === 0 && !a.flag, a);
 check('lunch hour removed from hours (08:40-17:35 = 475 min)', a.worked_min === 475, a.worked_min);
+check('the lunch punches are kept as break out 12:31 and break in 13:29', a.break_out && a.break_in && a.break_min === 58 && a.long_break_min === 0 && new Date(a.break_in) - new Date(a.break_out) === 58 * 60000, a);
 a = await day(abel.id, tue);
 check('09:10 is late by 25 minutes', a.status === 'late' && a.late_min === 25, a);
 a = await day(abel.id, wed);

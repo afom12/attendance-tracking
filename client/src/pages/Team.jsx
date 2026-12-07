@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, useLoad, usePrefs, Page, Chip, Modal, Avatar, Field, ErrorNote, Empty, useAction, todayISO, STATUS, Stat, Tabs, Icon } from '../lib.jsx';
+import { api, useLoad, usePrefs, Page, Chip, Modal, Avatar, Field, ErrorNote, Empty, useAction, todayISO, STATUS, Stat, Tabs, Icon, breakText } from '../lib.jsx';
 import { Documents, PermissionApprovals, OvertimeApprovals, StandIn } from './Hr.jsx';
 
 const CELL = { present: ['check', 'good'], extra: ['plus', 'good'], late: ['clock', 'warn'], half_day: ['clock', 'warn'], absent: ['x', 'bad'],
@@ -77,7 +77,7 @@ function DayView({ tabs }) {
         <ul className="list">
           {shown.map(r => (
             <li key={r.employee_id}><Avatar name={r.full_name} />
-              <div className="grow"><strong>{r.full_name}</strong><small>{r.department}</small></div>
+              <div className="grow"><strong>{r.full_name}</strong><small>{[r.department, breakText(r, fmtTime)].filter(Boolean).join(' · ')}</small></div>
               <div className="side">{r.check_in ? <span className="time">{fmtTime(r.check_in)}{r.check_out && ` to ${fmtTime(r.check_out)}`}</span> : r.check_out && <span className="time">left {fmtTime(r.check_out)}</span>}<Chip status={r.status} /></div>
             </li>))}
         </ul>

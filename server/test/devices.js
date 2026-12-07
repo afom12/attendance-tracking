@@ -321,6 +321,13 @@ check('a long fetch asks one day at a time', seen.length >= 101 && seen.every(c 
 const late = await pullReader({ ...(await row()), pull_from: minsAgo(101 * 1440) }, { base: readerBase });
 check('an automatic fetch still refuses punches older than the limit (a reset reader clock)', late.ok && late.refused === 1 && late.saved === 0, late);
 
+// A punch on the exact second where one day's search ends and the next begins is returned by both searches.
+const edgeFrom = new Date(Math.floor((Date.now() - 2.5 * 864e5) / 1000) * 1000), edgeAt = new Date(edgeFrom.getTime() + 864e5);
+events.push({ major: 5, minor: 38, time: eat(edgeAt).toISOString().slice(0, 19) + '+03:00', employeeNoString: '201' });
+const distinct = events.filter(e => e.employeeNoString && Date.parse(e.time) >= edgeFrom.getTime()).length;
+pr = await pullReader(await row(), { base: readerBase, from: edgeFrom });
+events.pop();
+check('a punch on the second between two days of searching is stored and counted once', pr.ok && pr.saved === 1 && pr.received === distinct && pr.refused === 0, [pr, distinct]);
 await q('UPDATE devices SET pull_secret=$2, pull_enabled=true WHERE id=$1', [pd.id, sealSecret('wrong-password')]);
 pr = await pullReader(await row(), { base: readerBase });
 r = await row();

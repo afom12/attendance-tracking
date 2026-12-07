@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useLoad, usePrefs, Avatar, Chip, Icon, Empty, ErrorNote, nowMin, hours, minOf } from '../lib.jsx';
+import { useLoad, usePrefs, Avatar, Chip, Icon, Empty, ErrorNote, nowMin, hours, minOf, breakText, onBreak } from '../lib.jsx';
 import { SERIES, StackedDays, Arrivals, Legend, CountUp } from '../charts.jsx';
 import { FixRecord } from './Team.jsx';
 
@@ -15,6 +15,7 @@ const FLAG = { missing_in: 'No arrival recorded', missing_out: 'No departure rec
 const FILTERS = [
   ['all', 'Everyone', () => true],
   ['in', 'In', r => ['present', 'late', 'half_day', 'extra'].includes(r.status)],
+  ['break', 'On break', r => onBreak(r)],
   ['late', 'Late', r => ['late', 'half_day'].includes(r.status)],
   ['not_in', 'Not in yet', r => r.status === 'not_in'],
   ['absent', 'Absent', r => r.status === 'absent'],
@@ -35,6 +36,37 @@ function Kpi({ label, value, unit, sub, icon, tone, delta, goodWhenUp = true, to
     </span>
   </>;
   return to ? <Link className={'stat kpi ' + tone} to={to}>{body}</Link> : <div className={'stat kpi ' + tone}>{body}</div>;
+}
+
+// Latest check-ins: each person once, at their latest punch in the last two days. Search by name, number or
+// department; newest or oldest first; a few at a time. Choosing a person opens their page.
+const FEED_PAGE = 8;
+function LatestCheckins({ rows, today }) {
+  const { fmtDate, fmtTime } = usePrefs();
+  const [search, setSearch] = useState('');
+  const [oldest, setOldest] = useState(false);
+  const [shown, setShown] = useState(FEED_PAGE);
+  useEffect(() => setShown(FEED_PAGE), [search, oldest]);
+  const list = useMemo(() => {
+    const s = search.trim().toLowerCase();
+    const hit = rows.filter(r => !s || r.full_name.toLowerCase().includes(s) || String(r.employee_no || '').toLowerCase().includes(s) || (r.department || '').toLowerCase().includes(s));
+    return oldest ? [...hit].reverse() : hit;          // the server sends newest first
+  }, [rows, search, oldest]);
+  return (
+    <Panel className="span-6" title="Latest check-ins" icon="finger"
+      action={<button className="quiet" onClick={() => setOldest(!oldest)} aria-label="Change the order">{oldest ? 'Oldest first' : 'Newest first'} ⇅</button>}>
+      {rows.length > 0 && <input type="search" className="feed-search" placeholder="Search by name, number or department" value={search}
+        onChange={e => setSearch(e.target.value)} aria-label="Search latest check-ins" />}
+      {list.length ? <>
+        <ul className="feed">{list.slice(0, shown).map(r => { const [ic, src] = SOURCE[r.source] || ['finger', r.source]; return (
+          <li key={r.id}><Link className="feed-link" to={`/people/${r.employee_id}`}><Avatar name={r.full_name} />
+            <div className="grow"><strong>{r.full_name}</strong><small><Icon name={ic} />{r.device || src}{r.department && ` · ${r.department}`}</small></div>
+            <div className="side"><span className="time">{fmtDate(r.punched_at) === fmtDate(today) ? '' : fmtDate(r.punched_at) + ' '}{fmtTime(r.punched_at)}</span>{r.status && <Chip status={r.status} />}</div></Link></li>); })}</ul>
+        <p className="feed-foot"><small className="soft">{Math.min(shown, list.length)} of {list.length} {list.length === 1 ? 'person' : 'people'}</small>
+          {shown < list.length && <button className="quiet" onClick={() => setShown(shown + FEED_PAGE)}>Show more</button>}</p>
+      </> : <p className="hint">{rows.length ? 'Nobody matches that search.' : 'No one has checked in in the last two days.'}</p>}
+    </Panel>
+  );
 }
 
 function Panel({ title, icon, action, className = '', children }) {
@@ -62,8 +94,14 @@ function TodayTable({ rows, date, user, onChanged }) {
   useEffect(() => setPage(0), [filter, search]);
   const pages = Math.max(1, Math.ceil(shown.length / PAGE)), from = page * PAGE;
   // Hours: the worked time once someone has left; while they are still in, the time so far.
+  // Time on a break does not count: stop at the break while they are out, take it off once they are back.
+  const soFar = r => {
+    const start = minOf(r.check_in), end = onBreak(r) ? minOf(r.break_out) : nowMin();
+    const away = r.break_out && r.break_in ? minOf(r.break_in) - minOf(r.break_out) : 0;
+    return Math.max(0, end - start - away);
+  };
   const worked = r => r.check_out && r.check_in ? hours(r.worked_min) + ' h'
-    : r.check_in && !r.check_out && minOf(r.check_in) != null ? <span className="soft">{hours(Math.max(0, nowMin() - minOf(r.check_in)))} h so far</span> : '–';
+    : r.check_in && !r.check_out && minOf(r.check_in) != null ? <span className="soft">{hours(soFar(r))} h so far</span> : '–';
   return (
     <Panel className="span-12" title="Today's attendance" icon="users"
       action={<input className="search" type="search" placeholder="Find a person, ID or department" value={search} onChange={e => setSearch(e.target.value)} aria-label="Find a person" />}>
@@ -72,12 +110,14 @@ function TodayTable({ rows, date, user, onChanged }) {
           <button key={k} className={filter === k ? 'on' : ''} aria-pressed={filter === k} onClick={() => setFilter(k)}>{label} <b>{counts[k]}</b></button>)}
       </div>
       {shown.length ? <div className="table-wrap flat"><table className="today-table">
-        <thead><tr><th>Employee</th><th>Department</th><th>In</th><th>Out</th><th className="num">Hours</th><th>Status</th><th>Source</th>{canFix && <th><span className="sr-only">Action</span></th>}</tr></thead>
+        <thead><tr><th>Employee</th><th>Department</th><th>In</th><th>Break</th><th>Out</th><th className="num">Hours</th><th>Status</th><th>Source</th>{canFix && <th><span className="sr-only">Action</span></th>}</tr></thead>
         <tbody>{shown.slice(from, from + PAGE).map(r => { const [ic, src] = r.manual ? ['edit', 'Set by HR'] : SOURCE[r.source] || [null, '–']; return (
           <tr key={r.employee_id}>
-            <td><div className="who"><Avatar name={r.full_name} /><div><strong>{r.full_name}</strong><small>{r.employee_no}</small></div></div></td>
+            <td><Link className="who" to={`/people/${r.employee_id}`}><Avatar name={r.full_name} /><div><strong>{r.full_name}</strong><small>{r.employee_no}</small></div></Link></td>
             <td>{r.department || <span className="soft">None</span>}</td>
             <td className="num">{r.check_in ? fmtTime(r.check_in) : '–'}{r.late_min > 0 && <small className="late"> +{r.late_min} min</small>}</td>
+            <td className="num">{r.break_out ? (r.break_in ? `${fmtTime(r.break_out)}–${fmtTime(r.break_in)}` : onBreak(r) ? <span className="tag">On break since {fmtTime(r.break_out)}</span> : `out ${fmtTime(r.break_out)}`) : '–'}
+              {r.long_break_min > 0 && <small className="late"> +{r.long_break_min} min</small>}</td>
             <td className="num">{r.check_out ? fmtTime(r.check_out) : '–'}</td>
             <td className="num">{worked(r)}</td>
             <td><div className="st"><Chip status={r.status} />{r.flag && <span className="tag warn">{FLAG[r.flag] || r.flag}</span>}</div></td>
@@ -168,12 +208,7 @@ export default function Dashboard({ user }) {
             <Link to={x.to} className={x.n ? '' : 'calm'}><span className={'ic ' + (x.n ? x.tone : '')}><Icon name={x.n ? x.icon : 'check'} /></span>
               <span className="grow">{x.label}</span><b>{x.n}</b><span className="chev">›</span></Link></li>)}</ul>
         </Panel>
-        <Panel className="span-6" title="Latest check-ins" icon="finger">
-          {d.recent.length ? <ul className="feed">{d.recent.map(r => { const [ic, src] = SOURCE[r.source] || ['finger', r.source]; return (
-            <li key={r.id}><Avatar name={r.full_name} /><div className="grow"><strong>{r.full_name}</strong><small><Icon name={ic} />{r.device || src}{r.department && ` · ${r.department}`}</small></div>
-              <div className="side"><span className="time">{fmtDate(r.punched_at) === fmtDate(d.to) ? '' : fmtDate(r.punched_at) + ' '}{fmtTime(r.punched_at)}</span>{r.status && <Chip status={r.status} />}</div></li>); })}</ul>
-            : <p className="hint">No one has checked in in the last two days.</p>}
-        </Panel>
+        <LatestCheckins rows={d.recent} today={d.to} />
 
         {/* 6. Trends */}
         <div className="span-12 section-head">
@@ -205,7 +240,7 @@ export default function Dashboard({ user }) {
         </Panel>
         <Panel className="span-5" title={`Most often late, last ${days} days`} icon="clock">
           {d.late_leaders.length ? <ol className="leaders">{d.late_leaders.map((p, i) => <li key={p.id}>
-            <span className="rank">{i + 1}</span><Avatar name={p.full_name} /><div className="grow"><strong>{p.full_name}</strong><small>{p.department || 'No department'}</small></div>
+            <span className="rank">{i + 1}</span><Avatar name={p.full_name} /><div className="grow"><Link to={`/people/${p.id}`}><strong>{p.full_name}</strong></Link><small>{p.department || 'No department'}</small></div>
             <div className="side"><b>{p.times}×</b><small>{Math.round(p.minutes / p.times)} min on average</small></div></li>)}</ol>
             : <p className="hint">Nobody was late in this period.</p>}
         </Panel>

@@ -2,6 +2,18 @@
 
 **Current focus**: Stakeholder brief (7 Dec 2026): dashboard redesign + data consistency done; next: HR data clean-up, history policy for exceptions/overtime, cloud deployment (waiting for hosting choice).
 
+**Done 7 Dec 2026 (after commit 31556ae)**:
+
+- Month close and the payroll file removed entirely (lead: not wanted). Deleted locks.js, months.js, pages/Months.jsx; schema drops table `months`. Overtime approval kept; "counts for pay" wording removed everywhere.
+- Lone-afternoon-punch rule (missing_in) now applies to reader punches only; a phone check-in is an arrival.
+- Reader fetch: a punch on the exact second between two day-searches was returned twice; now de-duplicated in pullReader (test added).
+- Dashboard Latest check-ins: one row per person (latest punch, last 2 days), search, newest/oldest toggle, Show more.
+- Person page /people/:id (team roles, canSee): GET /employees/:id/profile + existing attendance, balances, leave endpoints. Names on the dashboard link to it.
+- Notifications: clear one (×) or "Clear read"; soft clear via `notifications.cleared_at` so keyed reminders are not re-sent.
+- Break out / break in (engine.js splitPunches, breakFigures, breaksBetween): middle punches pair as out/in; a last punch up to 60 min after the break end = back from break (no departure yet); during the day a 2nd punch near the break = on break. Columns attendance.break_out/break_in/break_min/long_break_min. Worked time takes off max(scheduled break, time away). Long break = over scheduled + grace, info only. Shown on dashboard (Break column, On break filter), Team today, My attendance, person page, Excel (Long breaks, Minutes over break). HR manual fixes keep breaks punched between the times HR sets.
+- Dry run on a copy of live data (from 1 Sep): 44 of 3528 days change, 237 days have a break, 24 long breaks, 12 days lose a 13:30 "departure" and become missing_out. Live history NOT recalculated yet (waiting for the user).
+- Tests: 471 server checks pass (new test/breaks.js). Not yet looked at in a browser.
+
 **In progress**:
 
 - [x] FR-02 enforced on the server (util.js `auth`)
@@ -9,7 +21,7 @@
 - [x] Probation, active/inactive lifecycle, reminders, leave balance notifications (user request, outside SRS order)
 - [x] Phase 1: rate limiting (NFR-08), headers, cookie sessions, validation, backups + restore test (NFR-05), HTTPS config
 - [x] Phase 2: reader health, offline alert (FR-49), clock checks, reader log. Simulated tests only; never claim a real-device test.
-- [x] Phase 3: month close and payroll, half-day leave, permissions, documents, overtime approval, delegation, bulk import, bulk exceptions, Ethiopian holidays.
+- [x] Phase 3: half-day leave, permissions, documents, overtime approval, delegation, bulk import, bulk exceptions, Ethiopian holidays.
 - [ ] Phase 4 (after approval): Telegram and email notifications, daily HR summary, check-in reminders, full Amharic, PWA, PDF reports, trend charts, attendance insights (no opaque scoring).
 
 **Decisions (recent)**:
@@ -24,11 +36,9 @@
 - No pull from the reader (ISAPI) was built: the server cannot reach a reader inside the office network, and it could not be tested. Late punches rely on the reader re-sending, or the file import.
 - SRS.md was in the Downloads folder on 14 Nov morning and is no longer there; ask the user where it lives now.
 
-- Any code that changes attendance, leave, permissions, overtime or holidays for a date must call `assertOpen` (server/src/locks.js) first.
-- New screens go in their own file (pages/Hr.jsx, pages/Months.jsx) and reuse `.list`, `.tag`, `.card`, `Field`, `useAction`.
+- New screens go in their own file (pages/Hr.jsx, pages/Person.jsx) and reuse `.list`, `.tag`, `.card`, `Field`, `useAction`.
 
 **Open questions**:
-- Pay rules: how do half days (late 2h+), late minutes and permission hours affect pay? Until decided the payroll file only lists them.
 - Is a medical certificate required for every sick leave, or only from the second day?
 - Where will it be hosted (office PC or cloud)? Decides the HTTPS setup and where backups are copied.
 
@@ -36,3 +46,7 @@
 - HR to confirm: is 2 months calendar months (as built) or 60 working days? Can probation be extended? (not built)
 - On upgrade, existing employees count as permanent; HR marks recent hires with "Still on probation".
 - HR to confirm policy defaults: annual leave closed during probation; first-year annual leave pro-rated by month; no carry-over; who is "management" (needs at least one manager or second HR officer so HR/admin requests have an approver).
+
+**Deployed 7 Dec 2026 (office computer, user choice)**: runs on this laptop (hostname TradeEthiopia), production mode, http://TradeEthiopia:4000 or http://192.168.1.7:4000 on the office Wi-Fi. Startup-folder shortcut -> deploy/windows/start-hidden.vbs -> start-attendance.cmd (starts PG18 if needed, restarts the server on exit, logs/ folder). Daily backups on (BACKUP_DIR, PG_BIN in server/.env). Not admin, so no Windows service. Laptop sleeps after 3 h (user to change). Cloud deployment still open.
+
+**Vercel (lead decision, 7 Dec 2026)**: code ready, not deployed. server/src/app.js (app, no listen/timers; initDb lazily per instance), jobs.js tick(), /api/cron/tick (CRON_SECRET, 404 otherwise), index.js = office runner. api/index.mjs + vercel.json (fra1, rewrites, daily cron 21:00 UTC) + .vercelignore. relay/relay.mjs: reader ISAPI -> cloud /api/devices/push every 2 min, tick every 5 min; deploy/windows/start-relay*.  Leave documents now max 3 MB (Vercel 4.5 MB body). DB time zone set to Africa/Addis_Ababa in initDb. Secrets in server/.env.cloud (gitignored). Migration: server/scripts/copy-to-cloud.js. Guide: deploy/VERCEL.md. Waiting on: Vercel account + Neon DB (user/lead), plan choice (Hobby is non-commercial).

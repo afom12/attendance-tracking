@@ -1,7 +1,6 @@
 // Attendance rules: turns raw fingerprint punches into one attendance record per employee per day.
 import { q, q1, getSettings } from './db.js';
 import { local, toUTC, weekdayOf, addDays, today, notify } from './util.js';
-import { isClosed, monthName } from './locks.js';
 
 // The schedule row for an employee on a date, or null when it is not a working day for them.
 // An employee with any personal days (part-time staff) uses only those days.
@@ -13,9 +12,59 @@ export async function scheduleFor(empId, date) {
              WHERE e.id=$1 AND sd.weekday=$2`, [empId, wd]);
 }
 
+// Breaks. The reader only records times, so the order of a day's punches says what each one is:
+// the first is the arrival, the last is the departure, and those in between go out and come back in pairs.
+// Two cases need the schedule's break:
+// - a last punch soon after the break ends (up to BREAK_RETURN_MIN later) is someone back from the break,
+//   not someone going home at 13:30; they have not left yet, or forgot to punch out;
+// - before the working day is over, a second punch around the break is someone at the break, not gone home.
+export const BREAK_RETURN_MIN = 60, BREAK_NEAR_MIN = 30;
+export function splitPunches(times, sched, { dayOver = true } = {}) {
+  const none = { inAt: times[0] ?? null, outAt: times.length > 1 ? times.at(-1) : null, breaks: [] };
+  if (times.length < 2) return none;
+  const hasBreak = sched && sched.break_start != null && sched.end_min > sched.break_end;
+  const lastMin = local(times.at(-1)).min;
+  let middle, outAt;
+  if (hasBreak && times.length >= 3 && lastMin <= sched.break_end + BREAK_RETURN_MIN) { middle = times.slice(1); outAt = null; }
+  else if (hasBreak && times.length === 2 && !dayOver && lastMin >= sched.break_start - BREAK_NEAR_MIN && lastMin <= sched.break_end) { middle = times.slice(1); outAt = null; }
+  else { middle = times.slice(1, -1); outAt = times.at(-1); }
+  const breaks = [];
+  for (let i = 0; i < middle.length; i += 2) breaks.push({ out: middle[i], in: middle[i + 1] ?? null });
+  return { inAt: times[0], outAt, breaks };
+}
+// The break shown on the day: the one that overlaps the scheduled break most (else the first one).
+// Minutes away count only breaks with both punches.
+export function breakFigures(breaks, sched, s) {
+  const span = b => b.in ? Math.round((b.in - b.out) / 60000) : 0;
+  const away = breaks.reduce((n, b) => n + span(b), 0);
+  let main = breaks[0] || null;
+  if (sched && sched.break_start != null && breaks.length > 1) {
+    // Minutes inside the scheduled break; negative is how far outside it.
+    const overlap = b => { const o = local(b.out).min, i = b.in ? local(b.in).min : o + 1; return Math.min(i, sched.break_end) - Math.max(o, sched.break_start); };
+    main = breaks.reduce((best, b) => overlap(b) > overlap(best) ? b : best);
+  }
+  const allowed = sched && sched.break_start != null ? sched.break_end - sched.break_start : 0;
+  const long = main?.in ? span(main) - allowed : 0;
+  return { break_out: main?.out ?? null, break_in: main?.in ?? null, break_min: away,
+           long_break_min: long > +(s?.grace_min ?? 0) ? long : 0 };
+}
+
+// The breaks punched between an arrival and a departure HR typed in: the real punches strictly between
+// them (a minute's margin so the punches HR's times came from are not counted twice), in pairs.
+export async function breaksBetween(empId, date, inAt, outAt, s) {
+  const rows = await q('SELECT punched_at FROM punches WHERE employee_id=$1 AND punched_at > $2 AND punched_at < $3 ORDER BY punched_at',
+    [empId, new Date(inAt.getTime() + 60000), outAt ? new Date(outAt.getTime() - 60000) : toUTC(date, 1440)]);
+  const times = [];
+  for (const { punched_at } of rows) if (!times.length || punched_at - times.at(-1) >= +s.dedupe_min * 60000) times.push(punched_at);
+  const breaks = [];
+  for (let i = 0; i < times.length; i += 2) breaks.push({ out: times[i], in: times[i + 1] ?? null });
+  return breaks;
+}
+
 // Pure calculation, shared by automatic processing and HR manual edits.
-export function computeRecord({ inAt, outAt, sched, holiday, leave, dayOver, s }) {
-  const r = { check_in: inAt, check_out: outAt, status: 'present', late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0, flag: null };
+export function computeRecord({ inAt, outAt, sched, holiday, leave, dayOver, s, breaks = [] }) {
+  const r = { check_in: inAt, check_out: outAt, status: 'present', late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0, flag: null,
+              ...breakFigures(breaks, sched, s) };
   const inMin = local(inAt).min;
   if (!sched || holiday || leave) { r.status = 'extra'; r.flag = 'unscheduled'; }
   else {
@@ -25,8 +74,9 @@ export function computeRecord({ inAt, outAt, sched, holiday, leave, dayOver, s }
   if (outAt) {
     const outMin = local(outAt).date === local(inAt).date ? local(outAt).min : 1440;
     let worked = outMin - inMin;
-    if (sched && sched.break_start != null)
-      worked -= Math.max(0, Math.min(outMin, sched.break_end) - Math.max(inMin, sched.break_start));
+    // Take off the scheduled break, or the time actually away when that is longer.
+    const scheduled = sched && sched.break_start != null ? Math.max(0, Math.min(outMin, sched.break_end) - Math.max(inMin, sched.break_start)) : 0;
+    worked -= Math.max(scheduled, r.break_min);
     r.worked_min = Math.max(0, worked);
     if (sched && r.status !== 'extra') {
       const early = sched.end_min - outMin;
@@ -63,7 +113,7 @@ export async function dayContext(empId, date) {
     leavePart: half && base ? 0.5 : 0, excused: perms.reduce((n, p) => n + (p.to_min - p.from_min), 0),
     holiday: !!(await q1('SELECT 1 FROM holidays WHERE date=$1', [date])) };
 }
-// Overtime counts for pay only when approved. A decision stays while the minutes stay the same;
+// Overtime counts only when approved. A decision stays while the minutes stay the same;
 // if the day is recalculated to a different amount, it is asked again.
 export function overtimeFields(old, minutes, s) {
   if (!(minutes > 0)) return { overtime_status: null, overtime_ok_min: 0, overtime_by: null, overtime_note: null };
@@ -79,7 +129,6 @@ export async function processDay(empId, date, s) {
   if (!emp) return null;
   const existing = await q1('SELECT * FROM attendance WHERE employee_id=$1 AND date=$2', [empId, date]);
   if (existing?.manual) return existing;           // HR edits are never overwritten
-  if (await isClosed(date)) return existing;       // a closed month never changes
   const nowL = local(new Date());
   const ctx = await dayContext(empId, date), sched = ctx.sched;
   const rows = await q('SELECT punched_at, source FROM punches WHERE employee_id=$1 AND punched_at >= $2 AND punched_at < $3 ORDER BY punched_at',
@@ -94,11 +143,14 @@ export async function processDay(empId, date, s) {
   let r;
   // One punch in the second half of the working day is someone leaving who did not record arriving.
   // Reading it as an arrival would make them hours late (a half day) with a missing departure, which is wrong twice.
-  const loneLeaving = times.length === 1 && sched && !holiday && !leave && local(times[0]).min >= Math.round((sched.start_min + sched.end_min) / 2);
+  // A phone check-in is pressed on purpose to arrive, so this guess applies to reader punches only.
+  const fromPhone = rows.some(p => String(p.source || '').startsWith('phone'));
+  const loneLeaving = times.length === 1 && sched && !holiday && !leave && !fromPhone && local(times[0]).min >= Math.round((sched.start_min + sched.end_min) / 2);
   if (loneLeaving) {
     r = { check_in: null, check_out: times[0], status: 'present', late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0, flag: 'missing_in' };
   } else if (times.length) {
-    r = computeRecord({ inAt: times[0], outAt: times.length > 1 ? times.at(-1) : null, sched, holiday, leave, dayOver, s });
+    const { inAt, outAt, breaks } = splitPunches(times, sched, { dayOver });
+    r = computeRecord({ inAt, outAt, sched, holiday, leave, dayOver, s, breaks });
     // A phone check-in made outside the office is shown to HR for review.
     if (!r.flag && rows.some(p => p.source === 'phone-field')) r.flag = 'field';
   } else {
@@ -114,13 +166,15 @@ export async function processDay(empId, date, s) {
   }
   const part = r.status === 'leave' || r.status === 'holiday' ? 0 : ctx.leavePart, ot = overtimeFields(existing, r.overtime_min, s);
   return q1(`INSERT INTO attendance (employee_id, date, check_in, check_out, status, late_min, early_min, worked_min, overtime_min, flag,
-                 leave_part, excused_min, overtime_status, overtime_ok_min, overtime_by, overtime_note)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+                 leave_part, excused_min, overtime_status, overtime_ok_min, overtime_by, overtime_note, break_out, break_in, break_min, long_break_min)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
              ON CONFLICT (employee_id, date) DO UPDATE SET check_in=$3, check_out=$4, status=$5, late_min=$6,
                early_min=$7, worked_min=$8, overtime_min=$9, flag=$10, leave_part=$11, excused_min=$12,
-               overtime_status=$13, overtime_ok_min=$14, overtime_by=$15, overtime_note=$16 RETURNING *`,
+               overtime_status=$13, overtime_ok_min=$14, overtime_by=$15, overtime_note=$16,
+               break_out=$17, break_in=$18, break_min=$19, long_break_min=$20 RETURNING *`,
     [empId, date, r.check_in, r.check_out, r.status, r.late_min, r.early_min, r.worked_min, r.overtime_min, r.flag,
-     part, ctx.excused, ot.overtime_status, ot.overtime_ok_min, ot.overtime_by, ot.overtime_note]);
+     part, ctx.excused, ot.overtime_status, ot.overtime_ok_min, ot.overtime_by, ot.overtime_note,
+     r.break_out ?? null, r.break_in ?? null, r.break_min ?? 0, r.long_break_min ?? 0]);
 }
 
 export async function processRange(from, to, empIds) {
@@ -134,7 +188,7 @@ export async function processRange(from, to, empIds) {
 // Store punches (skipping exact duplicates), link them to employees, and recalculate the affected days.
 export async function ingestPunches(list, { deviceId = null, source = 'device', note = null } = {}) {
   let saved = 0, unknown = 0;
-  const touched = new Set(), late = new Set();
+  const touched = new Set();
   for (const p of list) {
     if (!p.fingerprint_id || !(p.at instanceof Date) || isNaN(p.at)) continue;
     const emp = await q1('SELECT id FROM employees WHERE fingerprint_id=$1', [String(p.fingerprint_id)]);
@@ -144,15 +198,9 @@ export async function ingestPunches(list, { deviceId = null, source = 'device', 
     if (!row) continue;
     saved++;
     if (emp) touched.add(emp.id + '|' + local(p.at).date); else unknown++;
-    if (emp && await isClosed(local(p.at).date)) late.add(local(p.at).date.slice(0, 7));
   }
   const s = await getSettings();
   for (const key of touched) { const [id, date] = key.split('|'); await processDay(+id, date, s); }
-  // Punches that arrive for a month already closed are kept, but the closed figures do not move. HR is told once a day.
-  for (const m of late)
-    for (const h of await q("SELECT id FROM employees WHERE role IN ('hr', 'admin') AND active"))
-      await notify(h.id, 'Punches arrived for a closed month', `New punches dated in ${monthName(m)} arrived after the month was closed. They are stored, but the closed figures have not changed. To include them, an administrator reopens the month and closes it again.`,
-        { key: `late-punch-${m}-${today()}`, link: '/months' });
   if (deviceId) await q('UPDATE devices SET last_sync_at = now() WHERE id=$1', [deviceId]);
   return { received: list.length, saved, unknown };
 }

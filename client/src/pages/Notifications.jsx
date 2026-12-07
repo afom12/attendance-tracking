@@ -10,6 +10,12 @@ export function NoteList({ notes, onChanged, limit }) {
     if (!n.read_at) { await api('/notifications/read', { method: 'POST', body: { id: n.id } }).catch(() => {}); onChanged?.(); }
     if (n.link) go(n.link);
   };
+  // Clearing hides the notification for good (the system keeps a record so the same reminder is not sent again).
+  const clear = async (e, n) => {
+    e.stopPropagation();
+    await api('/notifications/clear', { method: 'POST', body: { id: n.id } }).catch(() => {});
+    onChanged?.();
+  };
   return (
     <ul className="list notes">
       {notes.slice(0, limit).map(n => (
@@ -17,7 +23,8 @@ export function NoteList({ notes, onChanged, limit }) {
           onKeyDown={e => e.key === 'Enter' && openNote(n)} tabIndex={0} role={n.link ? 'link' : undefined}>
           <span className="dot" aria-hidden="true" />
           <div className="grow"><strong>{n.title}</strong><small>{n.body}</small></div>
-          <div className="side"><span className="time">{fmtStamp(n.created_at)}</span>{n.link && <span className="chev" aria-hidden="true">›</span>}</div>
+          <div className="side"><span className="time">{fmtStamp(n.created_at)}</span>{n.link && <span className="chev" aria-hidden="true">›</span>}
+            <button type="button" className="clear" title="Clear" aria-label={'Clear: ' + n.title} onClick={e => clear(e, n)} onKeyDown={e => e.stopPropagation()}>×</button></div>
         </li>))}
     </ul>
   );
@@ -30,9 +37,11 @@ export default function Notifications({ onRead }) {
   const unread = notes?.filter(n => !n.read_at).length || 0;
   const shown = notes?.filter(n => !only || !n.read_at) || [];
   const readAll = async () => { await api('/notifications/read', { method: 'POST' }); reload(); onRead?.(); };
+  const read = notes?.filter(n => n.read_at).length || 0;
+  const clearRead = async () => { await api('/notifications/clear', { method: 'POST' }); reload(); onRead?.(); };
   return (
     <Page title={t('Notifications')} hint={notes ? (unread ? `${unread} new.` : 'You are up to date.') + ' Choose one to open what it is about.' : undefined}
-      actions={unread > 0 && <button onClick={readAll}>Mark all as read</button>}>
+      actions={<>{unread > 0 && <button onClick={readAll}>Mark all as read</button>}{read > 0 && <button className="quiet" onClick={clearRead}>Clear read ({read})</button>}</>}>
       <div className="filters">
         <button className={!only ? 'on' : ''} onClick={() => setOnly(false)}>All</button>
         <button className={only ? 'on' : ''} onClick={() => setOnly(true)}>New only</button>

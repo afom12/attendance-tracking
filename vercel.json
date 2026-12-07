@@ -1,0 +1,17 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "npm ci --prefix server && npm ci --prefix client",
+  "buildCommand": "npm run build --prefix client",
+  "outputDirectory": "client/dist",
+  "regions": ["fra1"],
+  "functions": {
+    "api/index.mjs": { "includeFiles": "server/src/schema.sql", "maxDuration": 60 }
+  },
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "/api/index.mjs" },
+    { "source": "/hik/:path*", "destination": "/api/index.mjs" },
+    { "source": "/iclock/:path*", "destination": "/api/index.mjs" },
+    { "source": "/((?!assets/).*)", "destination": "/index.html" }
+  ],
+  "crons": [{ "path": "/api/cron/tick", "schedule": "0 21 * * *" }]
+}

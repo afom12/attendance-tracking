@@ -32,7 +32,7 @@ function Rules() {
   return (
     <form onSubmit={save} className="form narrow">
       {RULES.map(([k, label]) => <Field key={k} label={label}><input type="number" min="0" value={f[k]} onChange={e => { setSaved(false); setF({ ...f, [k]: e.target.value }); }} required /></Field>)}
-      <label className="check"><input type="checkbox" checked={f.overtime_needs_approval === 'true'} onChange={e => { setSaved(false); setF({ ...f, overtime_needs_approval: String(e.target.checked) }); }} /> Overtime counts for pay only after it is approved</label>
+      <label className="check"><input type="checkbox" checked={f.overtime_needs_approval === 'true'} onChange={e => { setSaved(false); setF({ ...f, overtime_needs_approval: String(e.target.checked) }); }} /> Overtime counts only after it is approved</label>
       <label className="check"><input type="checkbox" checked={f.annual_extra_day_every_2_years === 'true'} onChange={e => { setSaved(false); setF({ ...f, annual_extra_day_every_2_years: String(e.target.checked) }); }} /> Add 1 annual leave day for every 2 further years of service</label>
       <label className="check"><input type="checkbox" checked={f.annual_leave_during_probation === 'true'} onChange={e => { setSaved(false); setF({ ...f, annual_leave_during_probation: String(e.target.checked) }); }} /> People on probation may ask for annual leave</label>
       <label className="check"><input type="checkbox" checked={f.annual_prorate_first_year === 'true'} onChange={e => { setSaved(false); setF({ ...f, annual_prorate_first_year: String(e.target.checked) }); }} /> In the year someone starts, give annual leave only for the months worked</label>

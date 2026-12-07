@@ -81,6 +81,8 @@ CREATE INDEX IF NOT EXISTS employment_events_emp ON employment_events (employee_
 ALTER TABLE notifications ADD COLUMN IF NOT EXISTS key text;
 ALTER TABLE notifications ADD COLUMN IF NOT EXISTS link text;
 CREATE UNIQUE INDEX IF NOT EXISTS notifications_key ON notifications (employee_id, key) WHERE key IS NOT NULL;
+-- A cleared notification is hidden, not deleted: the row (and its key) stays, so the same reminder is not sent again.
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS cleared_at timestamptz;
 
 -- Accounts that are not people at work (the built-in administrator, an owner who does not punch):
 -- no absences, no leave balance, not counted in headcount or reports.
@@ -133,12 +135,8 @@ CREATE TABLE IF NOT EXISTS device_log (
 CREATE INDEX IF NOT EXISTS device_log_dev ON device_log (device_id, at DESC);
 
 -- ===== HR workflow =====
--- Month close (FR-64): a closed month cannot change until an administrator reopens it. "payroll" holds
--- the figures as they were at closing, so the payroll file never drifts from what HR checked.
-CREATE TABLE IF NOT EXISTS months (
-  month text PRIMARY KEY CHECK (month ~ '^\d{4}-(0[1-9]|1[0-2])$'), status text NOT NULL,   -- closed | open (reopened)
-  closed_by int REFERENCES employees, closed_at timestamptz, note text,
-  reopened_by int REFERENCES employees, reopened_at timestamptz, reopen_reason text, payroll jsonb);
+-- Month close and the payroll file were removed on 7 Dec 2026 (the company does not want them).
+DROP TABLE IF EXISTS months;
 -- Half-day leave: one day, morning ('am') or afternoon ('pm'), counted as half a day.
 ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS half text CHECK (half IN ('am', 'pm'));
 -- Why HR approved a leave that needs a document without one in the system (for example: seen on paper).
@@ -146,11 +144,18 @@ ALTER TABLE leave_requests ADD COLUMN IF NOT EXISTS document_waived text;
 -- leave_part: the share of the day that was leave (0.5 on a half-day leave). excused_min: minutes covered by a permission.
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS leave_part numeric NOT NULL DEFAULT 0;
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS excused_min int NOT NULL DEFAULT 0;
--- Overtime counts for pay only once it is approved (FR-51). overtime_ok_min is the approved part.
+-- Overtime counts only once it is approved (FR-51). overtime_ok_min is the approved part.
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS overtime_status text;      -- pending | approved | rejected
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS overtime_ok_min int NOT NULL DEFAULT 0;
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS overtime_by int REFERENCES employees;
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS overtime_note text;
+-- Breaks, worked out from the punches between arrival and departure (engine.js splitPunches).
+-- break_out/break_in: the break nearest the scheduled one; break_min: all time away with both punches;
+-- long_break_min: how much that break ran over the scheduled one (shown to HR; it does not change the status).
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS break_out timestamptz;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS break_in timestamptz;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS break_min int NOT NULL DEFAULT 0;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS long_break_min int NOT NULL DEFAULT 0;
 UPDATE attendance SET overtime_status = 'pending' WHERE overtime_min > 0 AND overtime_status IS NULL;
 -- Permission for a few hours inside a working day.
 CREATE TABLE IF NOT EXISTS permissions (
