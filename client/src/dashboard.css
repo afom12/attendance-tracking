@@ -320,3 +320,31 @@ td.cell { min-width: 4.6rem; }
   .stats { grid-template-columns: repeat(4, 1fr); gap: .4rem; } .stat { padding: .4rem .6rem; }
   tr { break-inside: avoid; }
 }
+.report-tabs { margin-top: .25rem; }
+.report-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin: .5rem 0 .75rem; }
+.report-head h2 { font-size: 1.15rem; margin: 0; }
+.report-head .hint { margin: .2rem 0 0; }
+.review-line { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: 1rem 0 0; }
+.day-filters { margin-top: 1.25rem; }
+.month-days tr.bad td:first-child { box-shadow: inset 3px 0 0 var(--red-dot); }
+.month-days td .flag-chip { margin-left: .3rem; }
+.flag-chip.missing, .flag-chip.incomplete { background: var(--red-wash); color: var(--red); }
+.exc { font-size: .78rem; font-weight: 600; }
+.exc-pending { color: var(--red); } .exc-under_review { color: var(--gold); } .exc-resolved { color: var(--brand); }
+
+/* ---------- Exceptions: details panel and fix form ---------- */
+.list > li.clickable { cursor: pointer; }
+.list > li.clickable:hover { background: var(--surface-2); }
+.facts { display: grid; grid-template-columns: 9.5rem 1fr; gap: .4rem 1rem; margin: 0 0 .5rem; }
+.facts dt { color: var(--soft); font-size: .85rem; } .facts dd { margin: 0; font-weight: 500; }
+.drawer h3.sub { font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: var(--soft); margin: 1.6rem 0 .6rem; }
+.detail-actions { margin: .75rem 0 .5rem; }
+.exc-badge { display: inline-block; font-size: .8rem; font-weight: 700; padding: .2rem .65rem; border-radius: 99px; }
+.exc-badge.exc-pending { background: var(--red-wash); color: var(--red); }
+.exc-badge.exc-under_review { background: var(--gold-wash); color: var(--gold); }
+.exc-badge.exc-resolved { background: var(--brand-wash); color: var(--brand); }
+.exc-badge.exc-null, .exc-badge.exc-undefined { background: var(--surface-2); color: var(--soft); }
+.punch-list, .history { list-style: none; padding: 0; margin: 0; display: grid; gap: .45rem; }
+.history li { display: grid; gap: .1rem; padding-left: .75rem; border-left: 2px solid var(--line); }
+.field small.was { display: block; color: var(--soft); font-size: .78rem; margin-top: .2rem; }
+.tabs button .n { font-variant-numeric: tabular-nums; opacity: .65; margin-left: .2rem; }

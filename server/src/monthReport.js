@@ -127,6 +127,10 @@ async function daysOf(e, from, to, data, s) {
       leave_part: +(a?.leave_part ?? 0), leave_type: leave?.name ?? null, excused_min: a?.excused_min ?? 0,
       flag: a?.flag ?? null, manual: !!a?.manual, note: a?.note ?? null, worked_out,
       correction_waiting: (data.waiting.get(e.id) || []).some(c => c.date === date),
+      // The hours the person was expected to work that day (their own schedule or their shift).
+      shift: working && sched ? { start_min: sched.start_min, end_min: sched.end_min, break_start: sched.break_start ?? null, break_end: sched.break_end ?? null } : null,
+      // The Exceptions page's view of the day: pending, under_review, resolved, or null for no exception.
+      exception_status: a?.flag ? (a.review_at ? 'under_review' : 'pending') : a?.resolved_at ? 'resolved' : null,
     });
   }
   return out;
@@ -140,6 +144,7 @@ export function totals(days) {
     worked_min: 0, late_min: 0, early_min: 0, overtime_ok_min: 0,
     break_days: 0, breaks_total: 0, complete_breaks: 0, break_min: 0, avg_break_min: 0, long_breaks: 0, long_break_min: 0,
     missing_break_in: 0, no_break_days: 0, multiple_break_days: 0, breaks_not_analysed: 0,
+    incomplete_days: 0, open_exceptions: 0, resolved_exceptions: 0,
   };
   for (const d of days) {
     if (d.working && d.status !== 'upcoming') t.scheduled_days++;
@@ -168,9 +173,27 @@ export function totals(days) {
     if (d.long_break_min > 0) { t.long_breaks++; t.long_break_min += d.long_break_min; }
     if (d.break_state === 'missing_in') t.missing_break_in++;
     if (d.break_state === 'none') t.no_break_days++;
+    // Incomplete: a punch missing (check-in, check-out or the return from a break), or anything else still flagged.
+    if (d.flag || d.break_state === 'missing_in') t.incomplete_days++;
+    if (d.exception_status === 'pending' || d.exception_status === 'under_review') t.open_exceptions++;
+    if (d.exception_status === 'resolved') t.resolved_exceptions++;
   }
   t.avg_break_min = t.complete_breaks ? Math.round(t.break_min / t.complete_breaks) : 0;
   return t;
+}
+
+// The exact dates behind the figures, so HR can see which days someone was late or absent without opening every day.
+export const DATE_KINDS = {
+  late: d => d.status === 'late' || d.status === 'half_day',
+  absent: d => d.status === 'absent',
+  leave: d => d.working && (d.status === 'leave' || d.leave_part > 0),
+  missing: d => d.flag === 'missing_in' || d.flag === 'missing_out',
+  incomplete: d => !!d.flag || d.break_state === 'missing_in',
+  corrected: d => d.manual,
+  breaks: d => d.break_state === 'long' || d.break_state === 'missing_in',
+};
+export function datesOf(days) {
+  return Object.fromEntries(Object.entries(DATE_KINDS).map(([k, f]) => [k, days.filter(f).map(d => d.date)]));
 }
 
 // Why HR may want to look at this person's month before payroll. Information only.
@@ -193,6 +216,7 @@ const STATUS_FILTER = {
   absent: t => t.absent_days > 0,
   leave: t => t.leave_days > 0,
   missing: t => t.missing_in + t.missing_out > 0,
+  incomplete: t => t.incomplete_days > 0,
   corrected: t => t.corrected_days > 0,
   breaks: t => t.long_breaks + t.missing_break_in > 0,
   attention: (t, a) => a.length > 0,
@@ -212,7 +236,7 @@ export async function monthReport(depts, query, { withDays = false } = {}) {
     const days = await daysOf(e, from, to, data, s);
     const t = totals(days), a = attention(t);
     if (!STATUS_FILTER[status](t, a)) continue;
-    list.push({ employee: e, totals: t, attention: a, ...(withDays ? { days } : {}) });
+    list.push({ employee: e, totals: t, attention: a, dates: datesOf(days), ...(withDays ? { days } : {}) });
   }
   return { month, from, to, until: to < today() ? to : today(), status, thresholds: ATTENTION, people: list };
 }

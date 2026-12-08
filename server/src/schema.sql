@@ -158,6 +158,13 @@ ALTER TABLE attendance ADD COLUMN IF NOT EXISTS break_min int NOT NULL DEFAULT 0
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS long_break_min int NOT NULL DEFAULT 0;
 -- How many times the person went out between arrival and departure (0 = no break punched).
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS break_count int NOT NULL DEFAULT 0;
+-- Exceptions: HR can mark one "under review" while looking into it; when a flagged day is fixed or accepted,
+-- which problem it had and who settled it when are kept, so a resolved exception never shows as open again.
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS review_by int REFERENCES employees;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS review_at timestamptz;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS resolved_flag text;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS resolved_by int REFERENCES employees;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS resolved_at timestamptz;
 -- The person's job, shown on reports (free text, e.g. "Accountant").
 ALTER TABLE employees ADD COLUMN IF NOT EXISTS job_title text;
 UPDATE attendance SET overtime_status = 'pending' WHERE overtime_min > 0 AND overtime_status IS NULL;

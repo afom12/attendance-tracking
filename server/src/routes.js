@@ -569,7 +569,7 @@ api.post('/checkin', wrap(async (req, res) => {
 }));
 
 // ---------- Attendance ----------
-const ATT = `a.*, e.full_name, e.employee_no, d.name AS department`;
+const ATT = `a.*, e.full_name, e.employee_no, e.job_title, d.name AS department`;
 api.get('/attendance', wrap(async (req, res) => {
   const id = +req.query.employee_id || req.user.id;
   if (!(await canSee(req.user, id))) fail(403, 'Not allowed');
@@ -586,25 +586,82 @@ api.get('/attendance/today', allow('supervisor', 'hr', 'admin', 'management'), w
     LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = $2
     WHERE e.active AND e.track_attendance AND ($1::int[] IS NULL OR e.department_id = ANY($1)) ORDER BY e.full_name`, [depts, date]));
 }));
+// Exceptions of the last 60 days. state: open (default: pending and under review), pending, review, resolved.
+// Each row carries exception_status: pending | under_review | resolved.
+const EXC_STATE = {
+  open: 'a.flag IS NOT NULL', pending: 'a.flag IS NOT NULL AND a.review_at IS NULL', review: 'a.flag IS NOT NULL AND a.review_at IS NOT NULL',
+  resolved: 'a.flag IS NULL AND a.resolved_at IS NOT NULL',
+};
+const EXC_STATUS = `CASE WHEN a.flag IS NULL AND a.resolved_at IS NOT NULL THEN 'resolved' WHEN a.flag IS NULL THEN NULL
+  WHEN a.review_at IS NOT NULL THEN 'under_review' ELSE 'pending' END AS exception_status`;
+const EXC_PEOPLE = `rv.full_name AS review_by_name, rs.full_name AS resolved_by_name`;
+const EXC_JOINS = `LEFT JOIN employees rv ON rv.id = a.review_by LEFT JOIN employees rs ON rs.id = a.resolved_by`;
 api.get('/attendance/exceptions', allow('supervisor', 'hr', 'admin'), wrap(async (req, res) => {
   const depts = await visibleDepartments(req.user);
-  res.json(await q(`SELECT ${ATT} FROM attendance a JOIN employees e ON e.id = a.employee_id
-    LEFT JOIN departments d ON d.id = e.department_id
-    WHERE a.flag IS NOT NULL AND a.date >= $2 AND ($1::int[] IS NULL OR e.department_id = ANY($1))
-    ORDER BY a.date DESC, e.full_name`, [depts, addDays(today(), -60)]));
+  const state = req.query.state || 'open';
+  if (!EXC_STATE[state]) fail(400, 'Unknown exception state');
+  res.json(await q(`SELECT ${ATT}, ${EXC_STATUS}, ${EXC_PEOPLE} FROM attendance a JOIN employees e ON e.id = a.employee_id
+    LEFT JOIN departments d ON d.id = e.department_id ${EXC_JOINS}
+    WHERE ${EXC_STATE[state]} AND a.date >= $2 AND ($1::int[] IS NULL OR e.department_id = ANY($1))
+    ORDER BY ${state === 'resolved' ? 'a.resolved_at DESC' : 'a.date DESC, e.full_name'}`, [depts, addDays(today(), -60)]));
+}));
+// Everything HR needs to judge one day before fixing it: the person, the schedule, every punch with its
+// source, the record as it stands, its exception status, the change history and any correction request.
+api.get('/attendance/:id/details', allow('supervisor', 'hr', 'admin'), wrap(async (req, res) => {
+  const a = await q1(`SELECT ${ATT}, ${EXC_STATUS}, ${EXC_PEOPLE} FROM attendance a JOIN employees e ON e.id = a.employee_id
+    LEFT JOIN departments d ON d.id = e.department_id ${EXC_JOINS} WHERE a.id=$1`, [req.params.id]);
+  if (!a || !(await canSee(req.user, a.employee_id))) fail(404, 'Record not found');
+  const date = typeof a.date === 'string' ? a.date : local(a.date).date;
+  const ctx = await dayContext(a.employee_id, date);
+  const [punches, history, requests] = await Promise.all([
+    q(`SELECT p.punched_at, p.source, p.note, dv.name AS device FROM punches p LEFT JOIN devices dv ON dv.id = p.device_id
+       WHERE p.employee_id=$1 AND p.punched_at >= $2 AND p.punched_at < $3 ORDER BY p.punched_at`, [a.employee_id, toUTC(date, 0), toUTC(date, 1440)]),
+    q(`SELECT l.id, l.action, l.created_at, l.old_value, l.new_value, u.full_name AS by_name FROM audit_log l
+       LEFT JOIN employees u ON u.id = l.user_id WHERE l.entity='attendance' AND l.entity_id=$1 ORDER BY l.created_at DESC`, [String(a.id)]),
+    q(`SELECT c.id, c.requested_in, c.requested_out, c.reason, c.status, c.created_at, c.decided_at, c.decision_note, u.full_name AS decided_by_name
+       FROM corrections c LEFT JOIN employees u ON u.id = c.decided_by WHERE c.employee_id=$1 AND c.date=$2 ORDER BY c.created_at DESC`, [a.employee_id, date]),
+  ]);
+  const sched = ctx.sched && { start_min: ctx.sched.start_min, end_min: ctx.sched.end_min, break_start: ctx.sched.break_start, break_end: ctx.sched.break_end };
+  res.json({ record: a, schedule: sched, holiday: ctx.holiday, leave: ctx.fullLeave ? 'full' : ctx.half, punches, requests,
+    history: history.map(h => ({ id: h.id, action: h.action, at: h.created_at, by: h.by_name, correction: h.new_value?.correction || null,
+      before: pick(h.old_value), after: pick(h.new_value) })) });
+}));
+// The parts of a record worth showing in the change history.
+const pick = v => v && { check_in: v.check_in ?? null, break_out: v.break_out ?? null, break_in: v.break_in ?? null, check_out: v.check_out ?? null,
+  status: v.status ?? null, flag: v.flag ?? null, note: v.note ?? null };
+// Mark an open exception as being looked into, or put it back to pending.
+api.post('/attendance/:id/review', allow('supervisor', 'hr', 'admin'), wrap(async (req, res) => {
+  const a = await q1('SELECT * FROM attendance WHERE id=$1', [req.params.id]);
+  if (!a || !(await canSee(req.user, a.employee_id))) fail(404, 'Record not found');
+  if (!a.flag) fail(400, 'This day has no open exception');
+  const on = req.body.on !== false;
+  const row = await q1('UPDATE attendance SET review_by=$2, review_at=$3 WHERE id=$1 RETURNING *', [a.id, on ? req.user.id : null, on ? new Date() : null]);
+  await audit(req.user, on ? 'review' : 'review-cleared', 'attendance', a.id, a, row);
+  res.json({ ok: true, exception_status: on ? 'under_review' : 'pending' });
 }));
 
 // One place for every manual change: HR edits, accepted exceptions and approved corrections.
-async function setManual(user, empId, date, { check_in, check_out, status, note }, action) {
+// break_out / break_in (HH:MM) are optional: given, they replace the breaks read from the punches;
+// left out, the breaks punched between the two times are used. Original punches are never changed.
+async function setManual(user, empId, date, { check_in, check_out, status, note, break_out, break_in }, action) {
   const old = await q1('SELECT * FROM attendance WHERE employee_id=$1 AND date=$2', [empId, date]);
   const inMin = hhmmToMin(check_in), outMin = hhmmToMin(check_out), s = await getSettings();
+  const explicitBreak = break_out !== undefined || break_in !== undefined;
+  const boMin = hhmmToMin(break_out), biMin = hhmmToMin(break_in);
   const ctx = await dayContext(empId, date);
   let r, part = 0;
   if (inMin != null) {
     if (outMin != null && outMin <= inMin) fail(400, 'Check-out must be after check-in');
     const inAt = toUTC(date, inMin), outAt = outMin != null ? toUTC(date, outMin) : null;
-    r = computeRecord({ inAt, outAt, sched: ctx.sched, holiday: false, leave: false, dayOver: false, s,
-      breaks: await breaksBetween(empId, date, inAt, outAt, s) });
+    let breaks;
+    if (explicitBreak) {
+      if (biMin != null && boMin == null) fail(400, 'Give the break-out time too');
+      if (boMin != null && boMin <= inMin) fail(400, 'Break-out must be after check-in');
+      if (biMin != null && biMin <= boMin) fail(400, 'Break-in must be after break-out');
+      if (outMin != null && (boMin != null && boMin >= outMin || biMin != null && biMin >= outMin)) fail(400, 'The break must end before check-out');
+      breaks = boMin != null ? [{ out: toUTC(date, boMin), in: biMin != null ? toUTC(date, biMin) : null }] : [];
+    } else breaks = await breaksBetween(empId, date, inAt, outAt, s);
+    r = computeRecord({ inAt, outAt, sched: ctx.sched, holiday: false, leave: false, dayOver: false, s, breaks });
     if (r.status === 'extra') r.status = 'present';
     part = ctx.leavePart;
   } else {
@@ -622,15 +679,32 @@ async function setManual(user, empId, date, { check_in, check_out, status, note 
       break_out=$17, break_in=$18, break_min=$19, long_break_min=$20, break_count=$21 RETURNING *`,
     [empId, date, r.check_in, r.check_out, r.status, r.late_min, r.early_min, r.worked_min, r.overtime_min, note,
      part, inMin != null ? ctx.excused : 0, ot.overtime_status, ot.overtime_ok_min, ot.overtime_by, ot.overtime_note, ...br]);
-  await audit(user, action, 'attendance', row.id, old, row);
-  return row;
+  const done = old?.flag ? await resolve(row.id, old.flag, user) : row;
+  await audit(user, action, 'attendance', row.id, old, { ...done, correction: correctionType(old, done) });
+  return done;
+}
+// A flagged day that was fixed or accepted: remember which problem it had and who settled it.
+const resolve = (id, flag, user) => q1(`UPDATE attendance SET resolved_flag=$2, resolved_by=$3, resolved_at=now(), review_by=NULL, review_at=NULL
+  WHERE id=$1 RETURNING *`, [id, flag, user.id]);
+// What a manual change did, in words, for the change history (e.g. "Added check-out, changed break-in").
+function correctionType(old, now) {
+  const t = v => v ? new Date(v).getTime() : null, out = [];
+  for (const [k, name] of [['check_in', 'check-in'], ['break_out', 'break-out'], ['break_in', 'break-in'], ['check_out', 'check-out']]) {
+    const a = t(old?.[k]), b = t(now[k]);
+    if (a === b) continue;
+    out.push(a == null ? `added ${name}` : b == null ? `removed ${name}` : `changed ${name}`);
+  }
+  if (!out.length && old?.status !== now.status) out.push(`marked ${now.status.replace('_', ' ')}`);
+  if (!old) out.unshift('day added by hand');
+  const s = out.join(', ') || 'no change to the times';
+  return s[0].toUpperCase() + s.slice(1);
 }
 api.post('/attendance', HR, wrap(async (req, res) => {
   const b = req.body;
   if (!b.employee_id || !isDate(b.date) || b.date > today()) fail(400, 'Choose an employee and a date that is not in the future');
   if (+b.employee_id === req.user.id) fail(403, 'You cannot change your own attendance. Ask for a correction, or ask another HR officer.');
-  if (!b.note?.trim()) fail(400, 'A reason is required for a manual change');
-  res.json(await setManual(req.user, +b.employee_id, b.date, { ...b, note: b.note.trim() }, 'manual-edit'));
+  // A note is optional: who changed what and when is kept in the audit log either way.
+  res.json(await setManual(req.user, +b.employee_id, b.date, { ...b, note: typeof b.note === 'string' && b.note.trim() ? b.note.trim().slice(0, 500) : null }, 'manual-edit'));
 }));
 // Accept a flagged record as it is (for example a valid field check-in or an extra working day).
 async function acceptRecord(user, id, note) {
@@ -639,8 +713,9 @@ async function acceptRecord(user, id, note) {
   if (!a.flag) fail(400, 'This day no longer needs a decision');
   if (a.flag === 'missing_out') fail(400, 'A missing check-out needs a time. Use Fix instead.');
   if (a.flag === 'missing_in') fail(400, 'A missing check-in needs a time. Use Fix instead.');
-  const row = await q1('UPDATE attendance SET flag=NULL, manual=true, note=$2 WHERE id=$1 RETURNING *', [a.id, note || 'Accepted']);
-  await audit(user, 'accept', 'attendance', a.id, a, row);
+  await q1('UPDATE attendance SET flag=NULL, manual=true, note=$2 WHERE id=$1', [a.id, note || 'Accepted']);
+  const row = await resolve(a.id, a.flag, user);
+  await audit(user, 'accept', 'attendance', a.id, a, { ...row, correction: 'Accepted as recorded' });
   return row;
 }
 // A forgotten punch: use the working-day time for the missing one (the end of the day for a missing
@@ -968,7 +1043,7 @@ api.get('/reports/monthly', REPORT, wrap(async (req, res) => res.json(await mont
 // ---------- Monthly activity: each person's month, day by day (Reports > Monthly activity) ----------
 // Same permission as the other reports; supervisors see only their own departments.
 const STATUS_TEXT = { all: 'everyone', late: 'late at least once', absent: 'absent at least once', leave: 'on leave at least once',
-  missing: 'with a missing check-in or check-out', corrected: 'with days corrected by HR', breaks: 'with long or unfinished breaks', attention: 'needing attention' };
+  missing: 'with a missing check-in or check-out', incomplete: 'with incomplete attendance', corrected: 'with days corrected by HR', breaks: 'with long or unfinished breaks', attention: 'needing attention' };
 async function monthQuery(req) {
   const qy = { ...req.query };
   if (qy.month != null && !isMonth(qy.month)) fail(400, 'Choose a month, for example 2026-12');

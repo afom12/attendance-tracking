@@ -40,12 +40,13 @@ function LeaveBalances({ switcher }) {
   );
 }
 
-const REPORTS = [['attendance', 'Attendance summary'], ['activity', 'Monthly activity'], ['leave', 'Leave balances']];
+// Monthly attendance (MonthActivity.jsx) is the main Reports page; the other two are a click away.
+const REPORTS = [['activity', 'Monthly reports'], ['attendance', 'Attendance by dates'], ['leave', 'Leave balances']];
 export function Reports({ user }) {
-  const [which, setWhich] = useState('attendance');
+  const [which, setWhich] = useState('activity');
   // Buttons for the other reports, shown with each report's own actions.
   const switcher = REPORTS.filter(([k]) => k !== which).map(([k, l]) => <button key={k} onClick={() => setWhich(k)}>{l}</button>);
-  if (which === 'activity') return <MonthActivity user={user} switcher={switcher} />;
+  if (which === 'activity') return <MonthActivity user={user} others={switcher} />;
   return which === 'leave' ? <LeaveBalances switcher={switcher} /> : <AttendanceReport switcher={switcher} />;
 }
 

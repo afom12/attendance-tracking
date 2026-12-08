@@ -104,6 +104,10 @@ check('after recording: nothing is worked out on the fly, and the figures are th
 const a2 = await call('GET', `/api/reports/month/${abel.id}?month=${PM}`);
 check('...for Abel too (HR correction kept)', JSON.stringify({ ...a2.totals, worked_out_days: 0 }) === JSON.stringify({ ...t, worked_out_days: 0 }) && a2.totals.corrected_days === 1, [a2.totals, t]);
 
+check('the exact late and absent dates are listed', JSON.stringify(a2.dates.late) === JSON.stringify([D(1)]) && a2.dates.absent.includes(D(2)) && !a2.dates.absent.includes(D(6)) && a2.dates.missing.length === 2, a2.dates);
+check('each working day carries its scheduled shift; days off have none', a2.days.find(x => x.date === D(0)).shift?.start_min === 525 && a2.days.find(x => x.date === D(6)).shift === null, null);
+check('an incomplete day shows its open exception; the HR-corrected day shows none', a2.days.find(x => x.date === D(3)).exception_status === 'pending' && a2.days.find(x => x.date === D(10)).exception_status === null && a2.totals.open_exceptions === 2, a2.totals.open_exceptions);
+
 // ---------- Everyone, with filters ----------
 let s = await call('GET', `/api/reports/month?month=${PM}`);
 const names = x => x.people.map(p => p.employee.full_name);
@@ -112,6 +116,10 @@ check('the summary figures equal the person\'s own report', JSON.stringify(s.peo
 s = await call('GET', `/api/reports/month?month=${PM}&status=late`);
 check('only late people: Abel and Sara', names(s).includes('Abel Report') && names(s).includes('Sara Report') && !names(s).includes('Bethel Report'), names(s));
 check('Sara, late three times, is marked for attention', s.people.find(p => p.employee.full_name === 'Sara Report').attention.some(x => x.key === 'late'), s.people.find(p => p.employee.full_name === 'Sara Report')?.attention);
+s = await call('GET', `/api/reports/month?month=${PM}&status=incomplete`);
+check('incomplete attendance: Abel (missing punches, no return from break), not Bethel', names(s).includes('Abel Report') && !names(s).includes('Bethel Report'), names(s));
+s = await call('GET', `/api/reports/month?month=${today.slice(0, 7)}`);
+check('the current month lists every employee too', ['Abel Report', 'Sara Report', 'Bethel Report'].every(n => names(s).includes(n)), names(s));
 s = await call('GET', `/api/reports/month?month=${PM}&status=absent`);
 check('only absent people includes Bethel', names(s).includes('Bethel Report'), names(s));
 s = await call('GET', `/api/reports/month?month=${PM}&department_id=${store}`);
@@ -138,7 +146,11 @@ check('...nor export them', (await raw(`/api/reports/month.pdf?month=${PM}&emplo
 let x = await raw(`/api/reports/month.xlsx?month=${PM}&status=late`);
 let wb = new ExcelJS.Workbook(); await wb.xlsx.load(Buffer.from(await x.arrayBuffer()));
 const sum = wb.getWorksheet('Summary'), daily = wb.getWorksheet('Daily');
-check('Excel of the filtered list: a summary row per late person', x.status === 200 && sum.rowCount === 3, [x.status, sum?.rowCount]);
+check('Excel of the filtered list: a summary row per late person, plus a total row', x.status === 200 && sum.rowCount === 4 && sum.getRow(4).getCell(2).value === 'Total', [x.status, sum?.rowCount]);
+const lateScreen = await call('GET', `/api/reports/month?month=${PM}&status=late`), sh = sum.getRow(1).values;
+check('exported totals match the screen (late days, present, absent)', ['Late days', 'Present', 'Absent days'].every((h, i) => sum.getRow(4).values[sh.indexOf(h)] === lateScreen.people.reduce((n, p) => n + p.totals[['late_days', 'present_days', 'absent_days'][i]], 0)), sum.getRow(4).values);
+const lateDates = wb.getWorksheet('Late dates');
+check('a late-only export lists exactly the late dates (Abel once, Sara three times)', lateDates?.rowCount === 1 + 4 && lateDates.getRows(2, 4).every(r => /^Late/.test(r.getCell(6).value)), lateDates?.rowCount);
 check('...and every day of each of them', daily.rowCount === 1 + 2 * daysIn, daily.rowCount);
 x = await raw(`/api/reports/month.xlsx?month=${PM}&employee_id=${abel.id}`);
 wb = new ExcelJS.Workbook(); await wb.xlsx.load(Buffer.from(await x.arrayBuffer()));
@@ -146,7 +158,9 @@ const head = wb.getWorksheet('Summary').getRow(1).values, row = wb.getWorksheet(
 const col = name => row[head.indexOf(name)];
 check('Excel for one person matches the report', col('Name') === 'Abel Report' && col('Present') === t.present_days && col('Late days') === 1 && col('Absent days') === t.absent_days && col('Leave days') === 2 && col('Long breaks') === 1, { present: col('Present'), absent: col('Absent days') });
 const d0 = wb.getWorksheet('Daily').getRows(2, daysIn).find(r => r.getCell(3).value === D(0));
-check('Excel day row: all four times', d0 && d0.getCell(6).value === '08:40' && d0.getCell(7).value === '12:31' && d0.getCell(8).value === '13:29' && d0.getCell(9).value === '17:35', d0?.values);
+check('Excel day row: scheduled shift and all four times', d0 && /^08:45-17:30/.test(d0.getCell(5).value) && d0.getCell(7).value === '08:40' && d0.getCell(8).value === '12:31' && d0.getCell(9).value === '13:29' && d0.getCell(10).value === '17:35', d0?.values);
+const xa = await raw(`/api/reports/month.xlsx?month=${PM}&status=absent`), wa = new ExcelJS.Workbook(); await wa.xlsx.load(Buffer.from(await xa.arrayBuffer()));
+check('an absent-only export has an "Absent dates" sheet of absent days only', xa.status === 200 && wa.getWorksheet('Absent dates')?.getRows(2, wa.getWorksheet('Absent dates').rowCount - 1).every(r => r.getCell(6).value === 'Absent'), null);
 check('Excel file name names the month and the person', /attendance_activity_\d{4}-\d{2}_M001\.xlsx/.test(x.headers.get('content-disposition')), x.headers.get('content-disposition'));
 
 // ---------- PDF ----------

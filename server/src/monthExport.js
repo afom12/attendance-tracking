@@ -3,7 +3,14 @@
 import ExcelJS from 'exceljs';
 import PDFDocument from 'pdfkit';
 import { local } from './util.js';
-import { DAY_LABEL, FLAG_LABEL, BREAK_LABEL, ATTENTION } from './monthReport.js';
+import { DAY_LABEL, FLAG_LABEL, BREAK_LABEL, ATTENTION, DATE_KINDS } from './monthReport.js';
+
+export const COMPANY = 'Trade Ethiopia';
+const madeOn = () => { const d = new Date(Date.now() + 3 * 36e5).toISOString(); return `${d.slice(0, 10)} ${d.slice(11, 16)} (Ethiopian time)`; };
+const clock = m => m == null ? '' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+export const shiftText = s => !s ? '' : `${clock(s.start_min)}-${clock(s.end_min)}${s.break_start != null ? ` (break ${clock(s.break_start)}-${clock(s.break_end)})` : ''}`;
+export const EXCEPTION_LABEL = { pending: 'Pending', under_review: 'Under review', resolved: 'Resolved' };
+const KIND_LABEL = { late: 'Late', absent: 'Absent', leave: 'On leave', missing: 'Missing punches', incomplete: 'Incomplete', corrected: 'Corrected by HR', breaks: 'Break problems' };
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -45,17 +52,24 @@ const SUMMARY_COLS = [
   ['No return from break', e => e.totals.missing_break_in, 11], ['Needs attention', e => attentionText(e.attention), 40],
 ];
 const DAILY_COLS = [
-  ['Employee ID', 13], ['Name', 24], ['Date', 11], ['Day', 6], ['Status', 22], ['Check-in', 9], ['Break out', 9], ['Break in', 9], ['Check-out', 9],
-  ['Break (min)', 9], ['Hours worked', 10], ['Late (min)', 9], ['Notes', 60],
+  ['Employee ID', 13], ['Name', 24], ['Date', 11], ['Day', 6], ['Scheduled shift', 24], ['Status', 22], ['Check-in', 9], ['Break out', 9], ['Break in', 9], ['Check-out', 9],
+  ['Break (min)', 9], ['Hours worked', 10], ['Late (min)', 9], ['Exception', 13], ['Notes', 60],
 ];
+const STATUS_COL = 6;
 const FILL = { absent: 'FFFDE2E1', late: 'FFFFF1D6', half_day: 'FFFFE4B5', leave: 'FFE3EEFB', holiday: 'FFEDEDED', off: 'FFF5F5F5' };
 
 export async function monthWorkbook(report, filters) {
   const wb = new ExcelJS.Workbook();
-  wb.created = new Date();
+  wb.created = new Date(); wb.creator = COMPANY; wb.title = `${COMPANY}: monthly attendance activity, ${monthTitle(report.month)}`;
   const sum = wb.addWorksheet('Summary', { views: [{ state: 'frozen', ySplit: 1, xSplit: 2 }] });
   sum.columns = SUMMARY_COLS.map(([header, , width]) => ({ header, width }));
   for (const p of report.people) sum.addRow(SUMMARY_COLS.map(([, f]) => f(p)));
+  // Totals of the selection, from the same figures as the rows above (shown on the screen too).
+  if (report.people.length > 1) {
+    const total = sum.addRow(SUMMARY_COLS.map(([h, f], i) => i === 1 ? 'Total' : i < 4 || h === 'Needs attention' ? ''
+      : Math.round(report.people.reduce((n, p) => n + (+f(p) || 0), 0) * 10) / 10));
+    total.font = { bold: true }; total.border = { top: { style: 'thin' } };
+  }
   sum.getRow(1).font = { bold: true }; sum.getRow(1).alignment = { wrapText: true, vertical: 'top' };
   if (report.people.length) sum.autoFilter = { from: 'A1', to: { row: 1, column: SUMMARY_COLS.length } };
 
@@ -63,15 +77,27 @@ export async function monthWorkbook(report, filters) {
   daily.columns = DAILY_COLS.map(([header, width]) => ({ header, width }));
   daily.getRow(1).font = { bold: true };
   for (const p of report.people) for (const d of p.days) {
-    const row = daily.addRow([p.employee.employee_no, p.employee.full_name, d.date, WD[d.weekday], statusText(d), hm(d.check_in), hm(d.break_out),
-      hm(d.break_in), hm(d.check_out), d.break_min || '', d.worked_min ? Math.round(d.worked_min / 6) / 10 : '', d.late_min || '', notesText(d)]);
-    if (FILL[d.status]) row.getCell(5).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: FILL[d.status] } };
+    const row = daily.addRow([p.employee.employee_no, p.employee.full_name, d.date, WD[d.weekday], shiftText(d.shift), statusText(d), hm(d.check_in), hm(d.break_out),
+      hm(d.break_in), hm(d.check_out), d.break_min || '', d.worked_min ? Math.round(d.worked_min / 6) / 10 : '', d.late_min || '',
+      EXCEPTION_LABEL[d.exception_status] || '', notesText(d)]);
+    if (FILL[d.status]) row.getCell(STATUS_COL).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: FILL[d.status] } };
   }
   if (report.people.length) daily.autoFilter = { from: 'A1', to: { row: 1, column: DAILY_COLS.length } };
 
+  // A filtered export (late, absent, missing punches...) also lists just the matching dates.
+  const kind = DATE_KINDS[report.status] ? report.status : null;
+  if (kind) {
+    const only = wb.addWorksheet(`${KIND_LABEL[kind]} dates`.slice(0, 31), { views: [{ state: 'frozen', ySplit: 1 }] });
+    only.columns = DAILY_COLS.map(([header, width]) => ({ header, width }));
+    only.getRow(1).font = { bold: true };
+    for (const p of report.people) for (const d of p.days.filter(DATE_KINDS[kind])) only.addRow([p.employee.employee_no, p.employee.full_name, d.date, WD[d.weekday],
+      shiftText(d.shift), statusText(d), hm(d.check_in), hm(d.break_out), hm(d.break_in), hm(d.check_out), d.break_min || '',
+      d.worked_min ? Math.round(d.worked_min / 6) / 10 : '', d.late_min || '', EXCEPTION_LABEL[d.exception_status] || '', notesText(d)]);
+  }
+
   const notes = wb.addWorksheet('About this report');
   notes.getColumn(1).width = 110;
-  [`Monthly attendance activity: ${monthTitle(report.month)} (${report.from} to ${report.to}; figures up to ${report.until}).`,
+  [`${COMPANY}`, `Monthly attendance activity: ${monthTitle(report.month)} (${report.from} to ${report.to}; figures up to ${report.until}).`,
    `Selection: ${filters}.`,
    'Times are Ethiopian local time (Africa/Addis_Ababa).',
    'Working days follow each person\'s schedule; days off, public holidays and approved leave are never counted as absences.',
@@ -79,7 +105,7 @@ export async function monthWorkbook(report, filters) {
    'Breaks are worked out from the punches between arrival and departure. A break with no return punch is listed but not counted as time away.',
    `Needs attention: late ${ATTENTION.late_days} or more times, absent ${ATTENTION.absent_days} or more days, incomplete days, days to review, waiting corrections or overtime, long breaks.`,
    'This report gives attendance facts for HR to review. It does not calculate pay or deductions.',
-   `Made on ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC.`].forEach(t => notes.addRow([t]));
+   `Generated on ${madeOn()}.`].forEach(t => notes.addRow([t]));
   return wb;
 }
 
@@ -91,7 +117,7 @@ const TONE = { absent: '#b42318', late: '#9a6700', half_day: '#9a6700', leave: '
 
 function newDoc() {
   return new PDFDocument({ size: 'A4', layout: 'landscape', margins: { top: 36, bottom: 40, left: 36, right: 36 }, bufferPages: true,
-    info: { Title: 'Monthly attendance activity', Creator: 'Attendance system' } });
+    info: { Title: `${COMPANY}: monthly attendance activity`, Creator: `${COMPANY} attendance system` } });
 }
 function footer(doc) {
   const range = doc.bufferedPageRange();
@@ -99,7 +125,7 @@ function footer(doc) {
     doc.switchToPage(i);
     const y = doc.page.height - 28;
     doc.font('Helvetica').fontSize(7.5).fillColor(SOFT)
-      .text(`Made ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC. Times are Ethiopian local time. Attendance facts for HR review; no pay calculations.`, 36, y, { lineBreak: false })
+      .text(`${COMPANY} · Generated ${madeOn()}. Times are Ethiopian local time. Attendance facts for HR review; no pay calculations.`, 36, y, { lineBreak: false })
       .text(`Page ${i + 1} of ${range.count}`, doc.page.width - 136, y, { width: 100, align: 'right', lineBreak: false });
   }
 }
@@ -142,6 +168,7 @@ function stats(doc, items) {
 
 export function personPdf(p, report) {
   const doc = newDoc(), e = p.employee, t = p.totals;
+  doc.font('Helvetica-Bold').fontSize(9).fillColor(SOFT).text(COMPANY.toUpperCase(), { characterSpacing: 1 });
   doc.font('Helvetica-Bold').fontSize(16).fillColor(BRAND).text('Monthly attendance activity');
   doc.font('Helvetica').fontSize(10).fillColor(INK)
     .text(latin(`${e.full_name}  ·  ${e.employee_no}${e.job_title ? '  ·  ' + e.job_title : ''}  ·  ${e.department || 'No department'}`))
@@ -155,29 +182,36 @@ export function personPdf(p, report) {
   ]);
   if (p.attention.length) doc.font('Helvetica-Bold').fontSize(9).fillColor('#9a6700').text(latin('Needs attention: ' + attentionText(p.attention))).moveDown(0.4);
   table(doc, [
-    { label: 'Date', w: 9 }, { label: 'Status', w: 15 }, { label: 'Check-in', w: 7, align: 'center' }, { label: 'Break out', w: 7, align: 'center' },
-    { label: 'Break in', w: 7, align: 'center' }, { label: 'Check-out', w: 7, align: 'center' }, { label: 'Break', w: 6, align: 'right' },
-    { label: 'Worked', w: 7, align: 'right' }, { label: 'Late', w: 5, align: 'right' }, { label: 'Notes', w: 34 },
-  ], p.days.map(d => [dayLabel(d), statusText(d), hm(d.check_in), hm(d.break_out), hm(d.break_in), hm(d.check_out),
-    dur(d.break_min), dur(d.worked_min), d.late_min ? d.late_min + 'm' : '', notesText(d), d.status]),
-  { rowTone: { col: 1, color: r => TONE[r[10]] } });
+    { label: 'Date', w: 9 }, { label: 'Shift', w: 9 }, { label: 'Status', w: 13 }, { label: 'Check-in', w: 6, align: 'center' }, { label: 'Break out', w: 6, align: 'center' },
+    { label: 'Break in', w: 6, align: 'center' }, { label: 'Check-out', w: 6, align: 'center' }, { label: 'Break', w: 6, align: 'right' },
+    { label: 'Worked', w: 6, align: 'right' }, { label: 'Late', w: 5, align: 'right' }, { label: 'Exception', w: 7 }, { label: 'Notes', w: 27 },
+  ], p.days.map(d => [dayLabel(d), d.shift ? `${clock(d.shift.start_min)}-${clock(d.shift.end_min)}` : '', statusText(d), hm(d.check_in), hm(d.break_out), hm(d.break_in), hm(d.check_out),
+    dur(d.break_min), dur(d.worked_min), d.late_min ? d.late_min + 'm' : '', EXCEPTION_LABEL[d.exception_status] || '', notesText(d), d.status]),
+  { rowTone: { col: 2, color: r => TONE[r[12]] } });
   footer(doc);
   return doc;
 }
 
 export function summaryPdf(report, filters) {
-  const doc = newDoc();
+  const doc = newDoc(), P = report.people, sum = k => Math.round(P.reduce((n, p) => n + p.totals[k], 0) * 10) / 10;
+  doc.font('Helvetica-Bold').fontSize(9).fillColor(SOFT).text(COMPANY.toUpperCase(), { characterSpacing: 1 });
   doc.font('Helvetica-Bold').fontSize(16).fillColor(BRAND).text(`Monthly attendance activity: ${monthTitle(report.month)}`);
-  doc.font('Helvetica').fontSize(9).fillColor(SOFT).text(latin(`${filters}. ${report.people.length} ${report.people.length === 1 ? 'person' : 'people'}.${report.until < report.to ? ` Figures up to ${report.until}.` : ''}`));
+  doc.font('Helvetica').fontSize(9).fillColor(SOFT).text(latin(`${filters}. ${P.length} ${P.length === 1 ? 'person' : 'people'}.${report.until < report.to ? ` Figures up to ${report.until}.` : ''}`));
   doc.moveDown(0.6);
+  // Payroll preparation summary for the selection.
+  stats(doc, [['Employees', P.length], ['Present days', sum('present_days')], ['Late occurrences', sum('late_days')], ['Absent days', sum('absent_days')],
+    ['Approved leave days', sum('leave_days')], ['Missing punches', sum('missing_in') + sum('missing_out')], ['Hours worked', dur(sum('worked_min')) || '0'],
+    ['Need review', P.filter(p => p.attention.length).length]]);
+  const kind = DATE_KINDS[report.status] ? report.status : null;
   table(doc, [
     { label: 'Name', w: 20 }, { label: 'ID', w: 8 }, { label: 'Department', w: 12 }, { label: 'Working days', w: 6, align: 'right' },
     { label: 'Present', w: 6, align: 'right' }, { label: 'Late', w: 5, align: 'right' }, { label: 'Late time', w: 7, align: 'right' },
-    { label: 'Absent', w: 6, align: 'right' }, { label: 'Leave', w: 5, align: 'right' }, { label: 'Missing punch', w: 6, align: 'right' },
-    { label: 'Hours', w: 7, align: 'right' }, { label: 'Needs attention', w: 25 },
-  ], report.people.map(p => [p.employee.full_name, p.employee.employee_no, p.employee.department || '', p.totals.scheduled_days, p.totals.present_days,
-    p.totals.late_days, dur(p.totals.late_min), p.totals.absent_days, p.totals.leave_days, p.totals.missing_in + p.totals.missing_out,
-    dur(p.totals.worked_min), attentionText(p.attention)]));
+    { label: 'Absent', w: 6, align: 'right' }, { label: 'Leave', w: 5, align: 'right' }, { label: 'No check-in', w: 6, align: 'right' },
+    { label: 'No check-out', w: 6, align: 'right' }, { label: 'Hours', w: 7, align: 'right' }, { label: 'Break time', w: 7, align: 'right' },
+    { label: kind ? `${KIND_LABEL[kind]} dates` : 'Needs attention', w: 22 },
+  ], P.map(p => [p.employee.full_name, p.employee.employee_no, p.employee.department || '', p.totals.scheduled_days, p.totals.present_days,
+    p.totals.late_days, dur(p.totals.late_min), p.totals.absent_days, p.totals.leave_days, p.totals.missing_in, p.totals.missing_out,
+    dur(p.totals.worked_min), dur(p.totals.break_min), kind ? p.dates[kind].map(d => +d.slice(8)).join(', ') : attentionText(p.attention)]));
   footer(doc);
   return doc;
 }

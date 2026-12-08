@@ -95,3 +95,8 @@
 - Done: Reports > Monthly activity (month/year, department, status, name/ID search; summary with attention flags; person view with info, month stats, break stats, day-by-day table incl. break-out/break-in; Excel, PDF, print). Job position field on employees.
 - Tests: 7 files, 524 server checks pass; client build passes. Not yet checked in a browser; not yet deployed (push + merge, Vercel redeploys).
 - Known limit: a single mid-day punch cannot be told apart from leaving early, so "missing break-out" is not detectable; shown as "went out, no return punched" / "no break punched".
+
+## 8 Dec 2026 — Exceptions workflow + Reports rework
+- Done: exception details panel, Under review / Resolved statuses, Fix without reason (breaks editable, originals shown), audit kept with correction type; Reports restructured per HR brief (late/absent/missing views, individual report with shift and exception status, exports with company name, totals and date sheets).
+- Tests: 8 files, 568 server checks pass (new exceptions.js); client build passes. Not checked in a browser.
+- Deploy blocker: 37becd6 and today's work are not in main; Vercel deploys main.
