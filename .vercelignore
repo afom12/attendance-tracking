@@ -14,3 +14,4 @@ relay/.env
 relay/state.json
 **/node_modules
 client/dist
+desktop
