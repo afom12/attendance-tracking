@@ -96,6 +96,17 @@ node test/desktop-test.mjs --url http://localhost:4300                       # d
 node test/desktop-test.mjs --url http://localhost:4300 --exe "<installed exe>" # installed app
 ```
 
+Options:
+
+- `--profile <folder>`: the test copy keeps its logins and settings in that folder. Use it when the
+  real app is open: only one copy runs per profile, and the real app's login is not touched.
+- `--write`: also saves one verified correction through the Exceptions page (test database only).
+
+With an HR or admin account the test also checks the Exceptions page: search, scrolling, the side
+panel, and the smallest window size (960 x 620). With the development copy, it also checks that the
+Exceptions and Reports pages print and that File > Print… starts printing. The Windows print dialog
+itself needs a person to check it.
+
 ## Updates
 
 The installed app checks for a newer version 15 seconds after it starts and every 6 hours
