@@ -100,3 +100,9 @@
 - Done: exception details panel, Under review / Resolved statuses, Fix without reason (breaks editable, originals shown), audit kept with correction type; Reports restructured per HR brief (late/absent/missing views, individual report with shift and exception status, exports with company name, totals and date sheets).
 - Tests: 8 files, 568 server checks pass (new exceptions.js); client build passes. Not checked in a browser.
 - Deploy blocker: 37becd6 and today's work are not in main; Vercel deploys main.
+
+## 10 Dec 2026 — Exceptions redesign
+- attendance_exceptions table + migration, grace/break/unusual/conflict rules, reader-outage hold and recheck (time-budgeted), new Exceptions page; bulk working-day-time removed; waiting-for-reader-data figures in reports and exports.
+- Verified: server 648 checks / 9 files (throwaway DB), client build, migration + recheck on a throwaway copy of real local data (714 flags -> 714 exceptions, idempotent, punches/audit/HR days untouched), browser 32 checks (Edge, throwaway server), desktop 38 (dev copy) + 22 (installed app, separate profile) checks against the throwaway server.
+- Committed and pushed on reader-fetch-and-dashboard; not merged, not deployed; Neon untouched.
+- Before production: merge, deploy, confirm production devices table has only live readers, watch the first relay ticks (migration + recalc_from), check the Exceptions page with HR.
