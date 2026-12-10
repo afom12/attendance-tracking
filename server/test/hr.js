@@ -273,16 +273,23 @@ check('bulk: nothing chosen is refused', (await call('POST', '/api/attendance/ex
 check('bulk: an unknown action is refused', (await call('POST', '/api/attendance/exceptions/bulk', { ids: [missing[0].id], action: 'delete' })).status === 400, null);
 r = await call('POST', '/api/attendance/exceptions/bulk', { ids: [sunday[0].id, sunday[1].id, missing[0].id], action: 'accept' }, hanaTk);
 check('bulk accept by the supervisor: her own day and the missing check-out are left, each with the reason',
-  r.done === 1 && r.failed === 2 && r.results.find(q => q.id === sunday[1].id).error === 'Not allowed' && /needs a time/.test(r.results.find(q => q.id === missing[0].id).error), r);
-check('a supervisor cannot fill in check-out times in bulk', (await call('POST', '/api/attendance/exceptions/bulk', { ids: [missing[0].id], action: 'scheduled_out' }, hanaTk)).status === 403, null);
-r = await call('POST', '/api/attendance/exceptions/bulk', { ids: missing.map(e => e.id), action: 'scheduled_out' });
+  r.done === 1 && r.failed === 2 && /own attendance/.test(r.results.find(q => q.id === sunday[1].id).error) && /needs a verified time/.test(r.results.find(q => q.id === missing[0].id).error), r);
+// The "use the working-day time" action is gone: a missing time is never filled in for anyone.
+check('filling in working-day times in bulk no longer exists', (await call('POST', '/api/attendance/exceptions/bulk', { ids: missing.map(e => e.id), action: 'scheduled_out' })).status === 400, null);
 a = await day(abel.id, pw[4]);
-check('bulk "use the working-day time": a missing check-out becomes 17:30, no longer waiting', r.done === 3 && a.flag === null && a.manual && hhmm(a.check_out) === 1050 && a.worked_min === 460, [r, a]);
-a = await day(hana.id, pw[4]);
-check('...and a missing check-in becomes the start of the day (08:45), keeping the 17:45 punch', a.flag === null && a.manual && hhmm(a.check_in) === 525 && hhmm(a.check_out) === 1065 && /No check-in recorded/.test(a.note), a);
-await call('POST', '/api/attendance', { employee_id: hana.id, date: pw[4], status: 'present', note: 'Was in a workshop all day' });
+check('...the missing check-out stays open and the record is unchanged', a.flag === 'missing_out' && !a.manual && a.check_out === null, a);
+r = await call('POST', '/api/attendance/exceptions/bulk', { ids: missing.map(e => e.id), action: 'accept' });
+check('bulk accept refuses a missing check-in or check-out: each needs a verified time', r.done === 0 && r.failed === 3 && r.results.every(q => /needs a verified time/.test(q.error)), r);
+r = await call('POST', '/api/attendance/exceptions/bulk', { ids: missing.map(e => e.id), action: 'review' });
+check('bulk "under review" marks them, by whom', r.done === 3 && (await call('GET', '/api/attendance/exceptions?state=review')).list.filter(e => missing.some(m => m.id === e.id)).every(e => e.review_by_name), r);
+await call('POST', '/api/attendance', { employee_id: abel.id, date: pw[4], check_in: '08:50', check_out: '17:40', note: 'Supervisor confirmed 17:40' });
+a = await day(abel.id, pw[4]);
+check('HR enters the verified check-out: settled, the punch kept', a.flag === null && a.manual && hhmm(a.check_out) === 1060 && hhmm(a.check_in) === 530, a);
 await call('POST', '/api/attendance/exceptions/bulk', { ids: [sunday[1].id], action: 'accept', note: 'Agreed weekend work' });
-check('each bulk change is in the audit log', (await call('GET', '/api/audit')).list.filter(e => e.action === 'bulk-fix').length === 3, null);
+const accepted = (await call('GET', '/api/audit')).list.filter(e => e.action === 'exception-accepted');
+check('each bulk decision is in the audit log, by whom', accepted.length === 2 && accepted.some(e => e.user_id === hana.id), accepted);
+r = (await call('GET', '/api/attendance/exceptions?state=resolved')).list.find(e => e.id === sunday[1].id);
+check('...and the accepted day keeps its note and decider', r?.resolution === 'accepted' && r.resolution_note === 'Agreed weekend work' && r.resolved_by_name, r);
 
 // ---------- Bulk import of employees ----------
 x = await fetch(`${B}/api/employees/import-template.xlsx`, { headers: { authorization: 'Bearer ' + token } });

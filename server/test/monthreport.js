@@ -106,7 +106,8 @@ check('...for Abel too (HR correction kept)', JSON.stringify({ ...a2.totals, wor
 
 check('the exact late and absent dates are listed', JSON.stringify(a2.dates.late) === JSON.stringify([D(1)]) && a2.dates.absent.includes(D(2)) && !a2.dates.absent.includes(D(6)) && a2.dates.missing.length === 2, a2.dates);
 check('each working day carries its scheduled shift; days off have none', a2.days.find(x => x.date === D(0)).shift?.start_min === 525 && a2.days.find(x => x.date === D(6)).shift === null, null);
-check('an incomplete day shows its open exception; the HR-corrected day shows none', a2.days.find(x => x.date === D(3)).exception_status === 'pending' && a2.days.find(x => x.date === D(10)).exception_status === null && a2.totals.open_exceptions === 2, a2.totals.open_exceptions);
+check('an incomplete day shows its open exception; the HR-corrected day shows none', a2.days.find(x => x.date === D(3)).exception_status === 'pending' && a2.days.find(x => x.date === D(10)).exception_status === null && a2.totals.open_exceptions === 3, a2.totals.open_exceptions);
+check('...the out with no return punched is its own exception (missing break-in)', a2.days.find(x => x.date === D(4)).flag === 'missing_break_in' && a2.days.find(x => x.date === D(4)).exception_status === 'pending', a2.days.find(x => x.date === D(4)));
 
 // ---------- Everyone, with filters ----------
 let s = await call('GET', `/api/reports/month?month=${PM}`);
@@ -167,9 +168,14 @@ check('Excel file name names the month and the person', /attendance_activity_\d{
 x = await raw(`/api/reports/month.pdf?month=${PM}&employee_id=${abel.id}`);
 let buf = Buffer.from(await x.arrayBuffer());
 check('PDF for one person', x.status === 200 && x.headers.get('content-type') === 'application/pdf' && buf.subarray(0, 5).toString() === '%PDF-' && buf.length > 3000, [x.status, buf.length]);
+// Page count from the page objects; pdfkit writes "Page n of N" text with each page. A month of one person
+// (stats + about 31 rows) fits on two landscape pages; the footer must not add blank pages.
+const pagesOf = b => (b.toString('latin1').match(/\/Type \/Page\b/g) || []).length;
+check('one person\'s PDF has no extra blank pages (at most 2 pages)', pagesOf(buf) >= 1 && pagesOf(buf) <= 2, pagesOf(buf));
 x = await raw(`/api/reports/month.pdf?month=${PM}&status=absent`);
 buf = Buffer.from(await x.arrayBuffer());
 check('PDF summary of a filtered list', x.status === 200 && buf.subarray(0, 5).toString() === '%PDF-', [x.status, buf.length]);
+check('...a short list is one page (no blank pages from the footer)', pagesOf(buf) === 1, pagesOf(buf));
 check('exports are in the audit log', (await call('GET', '/api/audit')).list.filter(e => e.action === 'export' && e.new_value?.report === 'monthly-activity').length >= 4, null);
 
 console.log(failed ? `\n${failed} FAILED` : '\nAll checks passed');

@@ -122,8 +122,15 @@ export const onBreak = r => !!r?.break_out && !r.break_in && !r.check_out;
 // ---------- Small shared pieces ----------
 export const STATUS = {
   present: 'Present', late: 'Late', half_day: 'Half day', absent: 'Absent', leave: 'On leave', holiday: 'Holiday',
-  not_in: 'Not in yet', off: 'Day off', extra: 'Extra day',
+  not_in: 'Not in yet', off: 'Day off', extra: 'Extra day', no_data: 'Waiting for reader data',
   pending: 'Pending', approved: 'Approved', rejected: 'Rejected', cancelled: 'Cancelled',
+};
+// A day's exception (attendance.flag), in words. The Exceptions page explains each one in full.
+export const FLAG_TEXT = {
+  missing_in: 'No arrival recorded', missing_out: 'No departure recorded', missing_break_out: 'No break-out recorded',
+  missing_break_in: 'No break-in recorded', missing_break: 'No break punches', conflicting_punches: 'Punches differ from the correction',
+  unscheduled: 'Not a working day', field: 'Recorded outside the office', long_day: 'Unusually long day', short_day: 'Unusually short day',
+  night_punch: 'Punch at night',
 };
 export function Chip({ status }) {
   const { t } = usePrefs();

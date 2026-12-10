@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 
 const here = p => fileURLToPath(new URL(p, import.meta.url));
-const ALL = ['breaks.js', 'smoke.js', 'security.js', 'backup.js', 'devices.js', 'hr.js', 'monthreport.js', 'exceptions.js'];
+const ALL = ['breaks.js', 'smoke.js', 'security.js', 'backup.js', 'devices.js', 'hr.js', 'monthreport.js', 'exceptions.js', 'exception-rules.js'];
 const files = process.argv.slice(2).length ? process.argv.slice(2) : ALL;
 if (!process.env.DATABASE_URL) { console.error('Set DATABASE_URL (it is used only to reach the PostgreSQL server).'); process.exit(2); }
 const dbUrl = name => { const u = new URL(process.env.DATABASE_URL.trim()); u.pathname = '/' + name; return u.toString(); };

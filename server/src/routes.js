@@ -2,7 +2,7 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import ExcelJS from 'exceljs';
-import { q, q1, getSettings, DEFAULT_SETTINGS, BOOLEAN_SETTINGS } from './db.js';
+import { q, q1, getSettings, DEFAULT_SETTINGS, BOOLEAN_SETTINGS, HOUR_SETTINGS } from './db.js';
 import { auth, allow, wrap, fail, sign, isHr, canSee, visibleDepartments, audit, notify,
          local, toUTC, today, addDays, addMonths, daysBetween, hhmmToMin, isDate, parseLocal } from './util.js';
 import { processDay, processRange, ingestPunches, computeRecord, breaksBetween, scheduleFor, countLeaveDays, getBalance, dayContext, overtimeFields } from './engine.js';
@@ -12,6 +12,8 @@ import { approversOf, canDecide, NO_APPROVER } from './approvals.js';
 import { receive, receiveHik, contact, devicesHealth, localIp, probe, recordReach, sealSecret, pullReader, readerPeople } from './devices.js';
 import { backupStatus, backupNow, verifyNow } from './backup.js';
 import { monthReport, STATUS_FILTERS, isMonth } from './monthReport.js';
+import { KINDS, settleCorrected, reviewException, acceptException } from './exceptions.js';
+import { exceptionFilter, listExceptions, exceptionSummary, dayDetails } from './exceptionViews.js';
 import { monthWorkbook, personPdf, summaryPdf, monthTitle } from './monthExport.js';
 import { loginLimiter, passwordLimiter, refuseDevice, setSessionCookie, clearSessionCookie, cleanBody, idParam } from './security.js';
 
@@ -467,6 +469,7 @@ api.put('/settings', HR, wrap(async (req, res) => {
   for (const [k, v] of Object.entries(req.body)) {
     if (!(k in DEFAULT_SETTINGS)) continue;
     if (BOOLEAN_SETTINGS.includes(k) ? !['true', 'false'].includes(String(v)) : !(+v >= 0)) fail(400, `${k} is not valid`);
+    if (HOUR_SETTINGS.includes(k) && !(Number.isInteger(+v) && +v <= 23)) fail(400, `${k} must be an hour from 0 to 23`);
     await q('INSERT INTO settings (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=$2', [k, String(v)]);
   }
   await audit(req.user, 'update', 'settings', null, old, req.body);
@@ -586,57 +589,58 @@ api.get('/attendance/today', allow('supervisor', 'hr', 'admin', 'management'), w
     LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = $2
     WHERE e.active AND e.track_attendance AND ($1::int[] IS NULL OR e.department_id = ANY($1)) ORDER BY e.full_name`, [depts, date]));
 }));
-// Exceptions of the last 60 days. state: open (default: pending and under review), pending, review, resolved.
-// Each row carries exception_status: pending | under_review | resolved.
-const EXC_STATE = {
-  open: 'a.flag IS NOT NULL', pending: 'a.flag IS NOT NULL AND a.review_at IS NULL', review: 'a.flag IS NOT NULL AND a.review_at IS NOT NULL',
-  resolved: 'a.flag IS NULL AND a.resolved_at IS NOT NULL',
-};
-const EXC_STATUS = `CASE WHEN a.flag IS NULL AND a.resolved_at IS NOT NULL THEN 'resolved' WHEN a.flag IS NULL THEN NULL
-  WHEN a.review_at IS NOT NULL THEN 'under_review' ELSE 'pending' END AS exception_status`;
-const EXC_PEOPLE = `rv.full_name AS review_by_name, rs.full_name AS resolved_by_name`;
-const EXC_JOINS = `LEFT JOIN employees rv ON rv.id = a.review_by LEFT JOIN employees rs ON rs.id = a.resolved_by`;
-api.get('/attendance/exceptions', allow('supervisor', 'hr', 'admin'), wrap(async (req, res) => {
-  const depts = await visibleDepartments(req.user);
-  const state = req.query.state || 'open';
-  if (!EXC_STATE[state]) fail(400, 'Unknown exception state');
-  res.json(await q(`SELECT ${ATT}, ${EXC_STATUS}, ${EXC_PEOPLE} FROM attendance a JOIN employees e ON e.id = a.employee_id
-    LEFT JOIN departments d ON d.id = e.department_id ${EXC_JOINS}
-    WHERE ${EXC_STATE[state]} AND a.date >= $2 AND ($1::int[] IS NULL OR e.department_id = ANY($1))
-    ORDER BY ${state === 'resolved' ? 'a.resolved_at DESC' : 'a.date DESC, e.full_name'}`, [depts, addDays(today(), -60)]));
+// ---------- Exceptions (exceptions.js, exceptionViews.js) ----------
+// One row per problem. state: open (default; also "pending"), review, held (waiting for reader data),
+// resolved, active (open and under review). Filters: kind or category, q (name or employee ID),
+// department_id, employee_id, from/to (default: the last 60 days). Rows carry exception_status:
+// pending | under_review | held | resolved, the expected hours, every punch with its source and what is missing.
+const EXC_ROLES = allow('supervisor', 'hr', 'admin');
+api.get('/attendance/exceptions', EXC_ROLES, wrap(async (req, res) => {
+  const f = exceptionFilter(req.query);
+  if (f.error) fail(400, f.error);
+  res.json(await listExceptions(await visibleDepartments(req.user), f));
 }));
-// Everything HR needs to judge one day before fixing it: the person, the schedule, every punch with its
-// source, the record as it stands, its exception status, the change history and any correction request.
-api.get('/attendance/:id/details', allow('supervisor', 'hr', 'admin'), wrap(async (req, res) => {
-  const a = await q1(`SELECT ${ATT}, ${EXC_STATUS}, ${EXC_PEOPLE} FROM attendance a JOIN employees e ON e.id = a.employee_id
-    LEFT JOIN departments d ON d.id = e.department_id ${EXC_JOINS} WHERE a.id=$1`, [req.params.id]);
+// Counts for the tabs and categories, reader incidents (one per reader), and repeated patterns.
+api.get('/attendance/exceptions/summary', EXC_ROLES, wrap(async (req, res) => {
+  const f = exceptionFilter({ ...req.query, state: 'active' });
+  if (f.error) fail(400, f.error);
+  res.json(await exceptionSummary(req.user, await visibleDepartments(req.user), f));
+}));
+// One exception that this user may act on. Nobody decides on their own attendance.
+async function exceptionFor(user, id, { acting = false } = {}) {
+  const x = await q1('SELECT * FROM attendance_exceptions WHERE id=$1', [id]);
+  if (!x || !(await canSee(user, x.employee_id))) fail(404, 'Exception not found');
+  if (acting && x.employee_id === user.id) fail(403, 'You cannot decide on your own attendance. Ask another HR officer.');
+  return x;
+}
+const exceptionError = e => { if (e.status === 400) fail(400, e.message); throw e; };
+api.get('/attendance/exceptions/:id/details', EXC_ROLES, wrap(async (req, res) => {
+  const x = await exceptionFor(req.user, req.params.id);
+  res.json({ exception_id: x.id, ...(await dayDetails(x.employee_id, x.date)) });
+}));
+api.post('/attendance/exceptions/:id/review', EXC_ROLES, wrap(async (req, res) => {
+  const x = await exceptionFor(req.user, req.params.id);
+  res.json(await reviewException(req.user, x, req.body.on !== false).catch(exceptionError));
+}));
+api.post('/attendance/exceptions/:id/accept', EXC_ROLES, wrap(async (req, res) => {
+  const x = await exceptionFor(req.user, req.params.id, { acting: true });
+  res.json(await acceptException(req.user, x, typeof req.body.note === 'string' ? req.body.note : '').catch(exceptionError));
+}));
+// Everything HR needs to judge one day before correcting it: the person, the expected hours, every punch
+// with its source, the record as it stands, the day's exceptions, correction requests and the full history.
+api.get('/attendance/:id/details', EXC_ROLES, wrap(async (req, res) => {
+  const a = await q1('SELECT employee_id, date FROM attendance WHERE id=$1', [req.params.id]);
   if (!a || !(await canSee(req.user, a.employee_id))) fail(404, 'Record not found');
-  const date = typeof a.date === 'string' ? a.date : local(a.date).date;
-  const ctx = await dayContext(a.employee_id, date);
-  const [punches, history, requests] = await Promise.all([
-    q(`SELECT p.punched_at, p.source, p.note, dv.name AS device FROM punches p LEFT JOIN devices dv ON dv.id = p.device_id
-       WHERE p.employee_id=$1 AND p.punched_at >= $2 AND p.punched_at < $3 ORDER BY p.punched_at`, [a.employee_id, toUTC(date, 0), toUTC(date, 1440)]),
-    q(`SELECT l.id, l.action, l.created_at, l.old_value, l.new_value, u.full_name AS by_name FROM audit_log l
-       LEFT JOIN employees u ON u.id = l.user_id WHERE l.entity='attendance' AND l.entity_id=$1 ORDER BY l.created_at DESC`, [String(a.id)]),
-    q(`SELECT c.id, c.requested_in, c.requested_out, c.reason, c.status, c.created_at, c.decided_at, c.decision_note, u.full_name AS decided_by_name
-       FROM corrections c LEFT JOIN employees u ON u.id = c.decided_by WHERE c.employee_id=$1 AND c.date=$2 ORDER BY c.created_at DESC`, [a.employee_id, date]),
-  ]);
-  const sched = ctx.sched && { start_min: ctx.sched.start_min, end_min: ctx.sched.end_min, break_start: ctx.sched.break_start, break_end: ctx.sched.break_end };
-  res.json({ record: a, schedule: sched, holiday: ctx.holiday, leave: ctx.fullLeave ? 'full' : ctx.half, punches, requests,
-    history: history.map(h => ({ id: h.id, action: h.action, at: h.created_at, by: h.by_name, correction: h.new_value?.correction || null,
-      before: pick(h.old_value), after: pick(h.new_value) })) });
+  res.json(await dayDetails(a.employee_id, a.date));
 }));
-// The parts of a record worth showing in the change history.
-const pick = v => v && { check_in: v.check_in ?? null, break_out: v.break_out ?? null, break_in: v.break_in ?? null, check_out: v.check_out ?? null,
-  status: v.status ?? null, flag: v.flag ?? null, note: v.note ?? null };
-// Mark an open exception as being looked into, or put it back to pending.
-api.post('/attendance/:id/review', allow('supervisor', 'hr', 'admin'), wrap(async (req, res) => {
+// Earlier screens acted on a whole day: mark every open exception of the day under review, or back.
+api.post('/attendance/:id/review', EXC_ROLES, wrap(async (req, res) => {
   const a = await q1('SELECT * FROM attendance WHERE id=$1', [req.params.id]);
   if (!a || !(await canSee(req.user, a.employee_id))) fail(404, 'Record not found');
-  if (!a.flag) fail(400, 'This day has no open exception');
   const on = req.body.on !== false;
-  const row = await q1('UPDATE attendance SET review_by=$2, review_at=$3 WHERE id=$1 RETURNING *', [a.id, on ? req.user.id : null, on ? new Date() : null]);
-  await audit(req.user, on ? 'review' : 'review-cleared', 'attendance', a.id, a, row);
+  const rows = await q(`SELECT * FROM attendance_exceptions WHERE employee_id=$1 AND date=$2 AND status = $3`, [a.employee_id, a.date, on ? 'open' : 'review']);
+  if (!rows.length) fail(400, 'This day has no open exception');
+  for (const x of rows) await reviewException(req.user, x, on);
   res.json({ ok: true, exception_status: on ? 'under_review' : 'pending' });
 }));
 
@@ -648,18 +652,30 @@ async function setManual(user, empId, date, { check_in, check_out, status, note,
   const inMin = hhmmToMin(check_in), outMin = hhmmToMin(check_out), s = await getSettings();
   const explicitBreak = break_out !== undefined || break_in !== undefined;
   const boMin = hhmmToMin(break_out), biMin = hhmmToMin(break_in);
+  // A past day with an arrival but no departure is incomplete: it must never be shown as settled.
+  const incomplete = inMin != null && outMin == null && date < today();
+  if (action === 'manual-edit') {
+    // HR's form: say exactly what is missing instead of quietly resolving the exception.
+    if (incomplete) fail(400, old?.flag === 'missing_out'
+      ? 'Enter the check-out time. Without it this day is still a missing check-out, so the exception stays open.'
+      : 'Enter the check-out time too. A past day with a check-in but no check-out is incomplete.');
+    if (old?.flag === 'missing_in' && inMin == null && status === 'present')
+      fail(400, 'Enter the check-in time. This day has a punch but no check-in, so it cannot be marked Present without one.');
+  }
   const ctx = await dayContext(empId, date);
   let r, part = 0;
   if (inMin != null) {
     if (outMin != null && outMin <= inMin) fail(400, 'Check-out must be after check-in');
-    const inAt = toUTC(date, inMin), outAt = outMin != null ? toUTC(date, outMin) : null;
+    // The form works in minutes. A time HR left as it was keeps the recorded timestamp, seconds included,
+    // so an untouched punch is never rewritten and never appears as a change in the history.
+    const inAt = keepTime(date, inMin, old?.check_in), outAt = keepTime(date, outMin, old?.check_out);
     let breaks;
     if (explicitBreak) {
       if (biMin != null && boMin == null) fail(400, 'Give the break-out time too');
       if (boMin != null && boMin <= inMin) fail(400, 'Break-out must be after check-in');
       if (biMin != null && biMin <= boMin) fail(400, 'Break-in must be after break-out');
       if (outMin != null && (boMin != null && boMin >= outMin || biMin != null && biMin >= outMin)) fail(400, 'The break must end before check-out');
-      breaks = boMin != null ? [{ out: toUTC(date, boMin), in: biMin != null ? toUTC(date, biMin) : null }] : [];
+      breaks = boMin != null ? [{ out: keepTime(date, boMin, old?.break_out), in: keepTime(date, biMin, old?.break_in) }] : [];
     } else breaks = await breaksBetween(empId, date, inAt, outAt, s);
     r = computeRecord({ inAt, outAt, sched: ctx.sched, holiday: false, leave: false, dayOver: false, s, breaks });
     if (r.status === 'extra') r.status = 'present';
@@ -668,21 +684,34 @@ async function setManual(user, empId, date, { check_in, check_out, status, note,
     if (!['absent', 'leave', 'holiday', 'present'].includes(status)) fail(400, 'Give a check-in time or a status');
     r = { check_in: null, check_out: null, status, late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0 };
   }
+  // Saving the form without changing anything on a settled day writes nothing and adds no history.
+  if (action === 'manual-edit' && old && !old.flag && sameTimes(old, r) && old.status === r.status && (note ?? null) === (old.note ?? null))
+    fail(400, 'Nothing to save: no time or status was changed.');
   const ot = overtimeFields(old, r.overtime_min, s);
   const br = [r.break_out ?? null, r.break_in ?? null, r.break_min ?? 0, r.long_break_min ?? 0, r.break_count ?? 0];
+  // Only reached outside HR's form (e.g. an approved correction that gave a check-in only): the day keeps
+  // its missing check-out flag, so it stays open and visible in the missing-punch reports.
+  const flag = incomplete ? 'missing_out' : null;
   const row = await q1(`INSERT INTO attendance (employee_id, date, check_in, check_out, status, late_min, early_min, worked_min, overtime_min, flag, manual, note,
       leave_part, excused_min, overtime_status, overtime_ok_min, overtime_by, overtime_note, break_out, break_in, break_min, long_break_min, break_count)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,true,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$22,true,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
     ON CONFLICT (employee_id, date) DO UPDATE SET check_in=$3, check_out=$4, status=$5, late_min=$6, early_min=$7,
-      worked_min=$8, overtime_min=$9, flag=NULL, manual=true, note=$10, leave_part=$11, excused_min=$12,
+      worked_min=$8, overtime_min=$9, flag=$22, manual=true, note=$10, leave_part=$11, excused_min=$12,
       overtime_status=$13, overtime_ok_min=$14, overtime_by=$15, overtime_note=$16,
       break_out=$17, break_in=$18, break_min=$19, long_break_min=$20, break_count=$21 RETURNING *`,
     [empId, date, r.check_in, r.check_out, r.status, r.late_min, r.early_min, r.worked_min, r.overtime_min, note,
-     part, inMin != null ? ctx.excused : 0, ot.overtime_status, ot.overtime_ok_min, ot.overtime_by, ot.overtime_note, ...br]);
-  const done = old?.flag ? await resolve(row.id, old.flag, user) : row;
+     part, inMin != null ? ctx.excused : 0, ot.overtime_status, ot.overtime_ok_min, ot.overtime_by, ot.overtime_note, ...br, flag]);
+  const done = old?.flag && !flag ? await resolve(row.id, old.flag, user) : row;
   await audit(user, action, 'attendance', row.id, old, { ...done, correction: correctionType(old, done) });
+  // The day's exceptions are settled by these verified times (a check-out still missing stays open).
+  await settleCorrected(user, empId, date, { stillMissingOut: incomplete, how: action === 'correction-approved' ? 'correction_approved' : 'corrected' });
   return done;
 }
+// The recorded timestamp when it is the same minute HR typed, otherwise the typed time.
+const keepTime = (date, min, was) => min == null ? null
+  : was && local(was).date === date && local(was).min === min ? new Date(was) : toUTC(date, min);
+const ms = v => v ? new Date(v).getTime() : null;
+const sameTimes = (a, b) => ['check_in', 'check_out', 'break_out', 'break_in'].every(k => ms(a[k]) === ms(b[k] ?? null));
 // A flagged day that was fixed or accepted: remember which problem it had and who settled it.
 const resolve = (id, flag, user) => q1(`UPDATE attendance SET resolved_flag=$2, resolved_by=$3, resolved_at=now(), review_by=NULL, review_at=NULL
   WHERE id=$1 RETURNING *`, [id, flag, user.id]);
@@ -706,48 +735,33 @@ api.post('/attendance', HR, wrap(async (req, res) => {
   // A note is optional: who changed what and when is kept in the audit log either way.
   res.json(await setManual(req.user, +b.employee_id, b.date, { ...b, note: typeof b.note === 'string' && b.note.trim() ? b.note.trim().slice(0, 500) : null }, 'manual-edit'));
 }));
-// Accept a flagged record as it is (for example a valid field check-in or an extra working day).
-async function acceptRecord(user, id, note) {
+// Earlier screens accepted a whole day: accept each of its open exceptions that can be accepted as recorded.
+// A missing check-in or check-out needs a verified time instead; nothing is accepted then.
+async function acceptDay(user, id, note) {
   const a = await q1('SELECT * FROM attendance WHERE id=$1', [id]);
   if (!a || !(await canSee(user, a.employee_id)) || a.employee_id === user.id) fail(403, 'Not allowed');
-  if (!a.flag) fail(400, 'This day no longer needs a decision');
-  if (a.flag === 'missing_out') fail(400, 'A missing check-out needs a time. Use Fix instead.');
-  if (a.flag === 'missing_in') fail(400, 'A missing check-in needs a time. Use Fix instead.');
-  await q1('UPDATE attendance SET flag=NULL, manual=true, note=$2 WHERE id=$1', [a.id, note || 'Accepted']);
-  const row = await resolve(a.id, a.flag, user);
-  await audit(user, 'accept', 'attendance', a.id, a, { ...row, correction: 'Accepted as recorded' });
-  return row;
+  const rows = await q("SELECT * FROM attendance_exceptions WHERE employee_id=$1 AND date=$2 AND status IN ('open', 'review')", [a.employee_id, a.date]);
+  if (!rows.length) fail(400, 'This day no longer needs a decision');
+  const needs = rows.find(x => KINDS[x.kind]?.needsTime);
+  if (needs) fail(400, `A ${KINDS[needs.kind].label.toLowerCase()} needs a verified time. Use Correct the record instead.`);
+  for (const x of rows) await acceptException(user, x, note);
+  return q1('SELECT * FROM attendance WHERE id=$1', [a.id]);
 }
-// A forgotten punch: use the working-day time for the missing one (the end of the day for a missing
-// check-out, the start of the day for a missing check-in). The recorded punch is kept as it is.
-async function scheduledOut(user, id, note) {
-  const a = await q1('SELECT * FROM attendance WHERE id=$1', [id]);
-  if (!a || !isHr(user) || a.employee_id === user.id) fail(403, 'Not allowed');
-  if (a.flag === 'missing_in' && a.check_out) {
-    const ctx = await dayContext(a.employee_id, a.date), outMin = local(a.check_out).min;
-    if (!ctx.sched) fail(400, 'It was not a working day for this person, so there is no start time to use. Fix it by hand.');
-    if (ctx.sched.start_min >= outMin) fail(400, 'They left before the start of the working day. Fix it by hand.');
-    return setManual(user, a.employee_id, a.date, { check_in: minToText(ctx.sched.start_min), check_out: minToText(outMin),
-      note: note || 'No check-in recorded: start of the working day used' }, 'bulk-fix');
-  }
-  if (a.flag !== 'missing_out' || !a.check_in) fail(400, 'This day is not a missing check-in or check-out');
-  const ctx = await dayContext(a.employee_id, a.date), inMin = local(a.check_in).min;
-  if (!ctx.sched) fail(400, 'It was not a working day for this person, so there is no end time to use. Fix it by hand.');
-  if (ctx.sched.end_min <= inMin) fail(400, 'They arrived after the end of the working day. Fix it by hand.');
-  return setManual(user, a.employee_id, a.date, { check_in: minToText(inMin), check_out: minToText(ctx.sched.end_min),
-    note: note || 'No check-out recorded: end of the working day used' }, 'bulk-fix');
-}
-api.post('/attendance/:id/accept', allow('supervisor', 'hr', 'admin'), wrap(async (req, res) => res.json(await acceptRecord(req.user, req.params.id, req.body.note))));
-// Many flagged days in one step (FR-59). Each day succeeds or fails by itself, and the answer says which.
-api.post('/attendance/exceptions/bulk', allow('supervisor', 'hr', 'admin'), wrap(async (req, res) => {
+api.post('/attendance/:id/accept', EXC_ROLES, wrap(async (req, res) => res.json(await acceptDay(req.user, req.params.id, req.body.note).catch(exceptionError))));
+// Many exceptions in one step: accept as recorded, or mark under review / back to unresolved.
+// Each one succeeds or fails by itself, and the answer says which. Times are never filled in for anyone:
+// a missing check-in or check-out is settled only by entering the verified time.
+api.post('/attendance/exceptions/bulk', EXC_ROLES, wrap(async (req, res) => {
   const { ids, action } = req.body, note = typeof req.body.note === 'string' ? req.body.note.trim() : '';
-  if (!Array.isArray(ids) || !ids.length || ids.length > 200 || !ids.every(i => Number.isInteger(i) && i > 0)) fail(400, 'Choose between 1 and 200 days');
-  if (!['accept', 'scheduled_out'].includes(action)) fail(400, 'Choose what to do with the chosen days');
-  if (action === 'scheduled_out' && !isHr(req.user)) fail(403, 'Only HR can fill in a check-out time');
+  if (!Array.isArray(ids) || !ids.length || ids.length > 200 || !ids.every(i => Number.isInteger(i) && i > 0)) fail(400, 'Choose between 1 and 200 exceptions');
+  if (!['accept', 'review', 'unreview'].includes(action)) fail(400, 'Choose what to do with the chosen exceptions');
   const results = [];
   for (const id of [...new Set(ids)]) {
-    try { await (action === 'accept' ? acceptRecord : scheduledOut)(req.user, id, note); results.push({ id, ok: true }); }
-    catch (e) { if (!e.status) throw e; results.push({ id, ok: false, error: e.message }); }
+    try {
+      const x = await exceptionFor(req.user, id, { acting: action === 'accept' });
+      if (action === 'accept') await acceptException(req.user, x, note); else await reviewException(req.user, x, action === 'review');
+      results.push({ id, ok: true });
+    } catch (e) { if (!e.status) throw e; results.push({ id, ok: false, error: e.message }); }
   }
   res.json({ done: results.filter(r => r.ok).length, failed: results.filter(r => !r.ok).length, results });
 }));
@@ -1042,8 +1056,9 @@ const REPORT = allow('supervisor', 'hr', 'admin', 'management');
 api.get('/reports/monthly', REPORT, wrap(async (req, res) => res.json(await monthlyRows(req.user, req.query))));
 // ---------- Monthly activity: each person's month, day by day (Reports > Monthly activity) ----------
 // Same permission as the other reports; supervisors see only their own departments.
-const STATUS_TEXT = { all: 'everyone', late: 'late at least once', absent: 'absent at least once', leave: 'on leave at least once',
-  missing: 'with a missing check-in or check-out', incomplete: 'with incomplete attendance', corrected: 'with days corrected by HR', breaks: 'with long or unfinished breaks', attention: 'needing attention' };
+const STATUS_TEXT = { all: 'all employees', late: 'employees late at least once', absent: 'employees absent at least once', leave: 'employees on leave at least once',
+  missing: 'employees with a missing check-in or check-out', incomplete: 'employees with incomplete attendance', corrected: 'employees with days corrected by HR',
+  breaks: 'employees with long or unfinished breaks', attention: 'employees needing review' };
 async function monthQuery(req) {
   const qy = { ...req.query };
   if (qy.month != null && !isMonth(qy.month)) fail(400, 'Choose a month, for example 2026-12');
@@ -1051,10 +1066,15 @@ async function monthQuery(req) {
   const depts = await visibleDepartments(req.user);
   return { qy, depts };
 }
-async function filtersText(r, qy) {
+async function filtersText(r, qy, depts) {
+  // One person's report names the person; a list names the department and which employees it holds.
+  const one = +qy.employee_id && r.people[0]?.employee;
+  if (one) return `${monthTitle(r.month)}, individual report for ${one.full_name.replace(/\s+/g, ' ')} (ID ${one.employee_no})`;
   const dept = +qy.department_id ? (await q1('SELECT name FROM departments WHERE id=$1', [+qy.department_id]))?.name : null;
-  return [monthTitle(r.month), dept ? `department ${dept}` : 'all departments', `people ${STATUS_TEXT[r.status]}`,
-    qy.search?.trim() ? `name or ID containing "${qy.search.trim()}"` : null, +qy.employee_id ? 'one person' : null].filter(Boolean).join(', ');
+  // A supervisor's "all" is only the departments they look after: say which.
+  const mine = !dept && depts ? (await q('SELECT name FROM departments WHERE id = ANY($1) ORDER BY name', [depts])).map(d => d.name) : null;
+  return [monthTitle(r.month), dept ? `department ${dept}` : mine ? `${mine.length === 1 ? 'department' : 'departments'} ${mine.join(', ') || 'none'}` : 'all departments', STATUS_TEXT[r.status],
+    qy.search?.trim() ? `name or ID containing "${qy.search.trim()}"` : null].filter(Boolean).join(', ');
 }
 const runMonth = (depts, qy, opts) => monthReport(depts, qy, opts);   // no departments to see = nobody listed
 api.get('/reports/month', REPORT, wrap(async (req, res) => {
@@ -1073,7 +1093,7 @@ api.get('/reports/month/:id', REPORT, wrap(async (req, res) => {
 api.get('/reports/month.xlsx', REPORT, wrap(async (req, res) => {
   const { qy, depts } = await monthQuery(req);
   if (+qy.employee_id && !(await canSee(req.user, +qy.employee_id))) fail(403, 'Not allowed');
-  const r = await runMonth(depts, qy, { withDays: true }), filters = await filtersText(r, qy);
+  const r = await runMonth(depts, qy, { withDays: true }), filters = await filtersText(r, qy, depts);
   const wb = await monthWorkbook(r, filters);
   await audit(req.user, 'export', 'report', null, null, { report: 'monthly-activity', format: 'xlsx', month: r.month, filters, people: r.people.length });
   const who = +qy.employee_id && r.people[0] ? '_' + r.people[0].employee.employee_no.replace(/[^\w-]/g, '') : '';
@@ -1086,7 +1106,7 @@ api.get('/reports/month.pdf', REPORT, wrap(async (req, res) => {
   const { qy, depts } = await monthQuery(req);
   const one = +qy.employee_id;
   if (one && !(await canSee(req.user, one))) fail(403, 'Not allowed');
-  const r = await runMonth(depts, qy, { withDays: !!one }), filters = await filtersText(r, qy);
+  const r = await runMonth(depts, qy, { withDays: !!one }), filters = await filtersText(r, qy, depts);
   if (one && !r.people.length) fail(404, 'No attendance is recorded for this person in this month');
   const doc = one ? personPdf(r.people[0], r) : summaryPdf(r, filters);
   await audit(req.user, 'export', 'report', null, null, { report: 'monthly-activity', format: 'pdf', month: r.month, filters, people: r.people.length });
@@ -1210,8 +1230,9 @@ api.get('/dashboard/team', REPORT, wrap(async (req, res) => {
 
   const n = async (sql, extra = []) => (await q1(sql, [...p, ...extra])).n;
   // The same 60-day window as the Exceptions page, so the numbers match what HR finds there.
-  const flagged = flag => n(`SELECT count(*)::int AS n FROM attendance a JOIN employees e ON e.id = a.employee_id
-      WHERE ${scope} AND a.date >= $3 AND ${flag ? 'a.flag = $4' : 'a.flag IS NOT NULL'}`, flag ? [addDays(to, -60), flag] : [addDays(to, -60)]);
+  // Exceptions that are unresolved or under review (attendance_exceptions); held ones wait for reader data.
+  const flagged = kind => n(`SELECT count(*)::int AS n FROM attendance_exceptions a JOIN employees e ON e.id = a.employee_id
+      WHERE ${scope} AND a.date >= $3 AND a.status IN ('open', 'review') ${kind ? 'AND a.kind = $4' : ''}`, kind ? [addDays(to, -60), kind] : [addDays(to, -60)]);
   const waiting = {}; for (const kind of Object.keys(WAITING)) waiting[kind] = (await waitingFor(req.user, kind)).length;
   const watch = {
     exceptions: await flagged(null), missing_in: await flagged('missing_in'), missing_out: await flagged('missing_out'),
@@ -1261,8 +1282,8 @@ api.get('/counts', wrap(async (req, res) => {
     people: isHr(req.user) ? await one(`SELECT count(*)::int AS n FROM employees e WHERE e.active AND $1::int[] IS NULL AND (
       (e.employment_status = 'probation' AND e.probation_end <= $2) OR (e.track_attendance AND ${ABSENT_STREAK('e')} >= $3))`,
       [addDays(today(), +s.probation_alert_days), +s.absence_alert_days || 9999]) : 0,
-    exceptions: await one(`SELECT count(*)::int AS n FROM attendance a JOIN employees e ON e.id = a.employee_id
-      WHERE a.flag IS NOT NULL AND a.date >= $2 AND ($1::int[] IS NULL OR e.department_id = ANY($1))`, [addDays(today(), -60)]),
+    exceptions: await one(`SELECT count(*)::int AS n FROM attendance_exceptions x JOIN employees e ON e.id = x.employee_id
+      WHERE x.status IN ('open', 'review') AND x.date >= $2 AND ($1::int[] IS NULL OR e.department_id = ANY($1))`, [addDays(today(), -60)]),
   });
 }));
 
@@ -1386,6 +1407,8 @@ api.post('/overtime/:id/decide', wrap(async (req, res) => {
   const row = await q1('UPDATE attendance SET overtime_status=$2, overtime_ok_min=$3, overtime_by=$4, overtime_note=$5 WHERE id=$1 RETURNING *',
     [a.id, approve ? 'approved' : 'rejected', approve ? minutes : 0, req.user.id, note || null]);
   await audit(req.user, approve ? 'approve' : 'reject', 'overtime', a.id, { overtime_min: a.overtime_min, overtime_status: a.overtime_status }, { overtime_ok_min: row.overtime_ok_min, note });
+  // Approved overtime raises that day's limit for an unusually long day, so the day is checked again.
+  if (approve && !row.manual) await processDay(a.employee_id, a.date);
   await notify(a.employee_id, `Overtime ${approve ? 'approved' : 'not approved'} by ${req.user.full_name}`,
     `${a.date}: ${approve ? `${minutes} of ${a.overtime_min} minutes count as overtime` : `${a.overtime_min} minutes after the end of the day do not count as overtime`}${note ? '. ' + note : ''}`, { link: '/attendance' });
   res.json({ ok: true, overtime_ok_min: row.overtime_ok_min });

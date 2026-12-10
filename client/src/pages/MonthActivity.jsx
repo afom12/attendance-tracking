@@ -21,9 +21,11 @@ const DAY = {
   present: 'Present', late: 'Late', half_day: 'Late (half day)', absent: 'Absent', leave: 'On leave', holiday: 'Holiday',
   extra: 'Extra day', not_in: 'Not in yet', off: 'Day off', upcoming: 'Upcoming', not_employed: 'Not employed',
 };
-const FLAG = { missing_in: 'Missing check-in', missing_out: 'Missing check-out', unscheduled: 'Worked on a non-working day', field: 'Checked in outside the office' };
+const FLAG = { missing_in: 'Missing check-in', missing_out: 'Missing check-out', missing_break_out: 'Missing break-out', missing_break_in: 'Missing break-in',
+  missing_break: 'No break punches', conflicting_punches: 'Punches differ from the correction', unscheduled: 'Worked on a non-working day',
+  field: 'Checked in outside the office', long_day: 'Unusually long day', short_day: 'Unusually short day', night_punch: 'Punch at night' };
 const BREAK = { long: 'Long break', missing_in: 'Went out, no return punched', on_break: 'On break now', none: 'No break punched', not_analysed: 'Breaks not analysed yet' };
-const EXC = { pending: 'Pending', under_review: 'Under review', resolved: 'Resolved' };
+const EXC = { pending: 'Unresolved', under_review: 'Under review', held: 'Waiting for reader data', resolved: 'Resolved' };
 const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 // Filters on the individual report's daily table (server: monthReport.js DATE_KINDS).
 const DAY_FILTERS = [['all', 'All days'], ['late', 'Late'], ['absent', 'Absent'], ['leave', 'On leave'], ['missing', 'Missing punches'],
@@ -116,6 +118,7 @@ function Summary({ v, setup, month, dept, setDept, more, setMore, typed, setType
         <Stat label="Absent days" value={num(sum('absent_days'))} tone={sum('absent_days') ? 'red' : ''} />
         <Stat label="Approved leave days" value={num(sum('leave_days'))} />
         <Stat label="Missing punches" value={sum('missing_in') + sum('missing_out')} sub={`${sum('missing_in')} check-in · ${sum('missing_out')} check-out`} tone={sum('missing_in') + sum('missing_out') ? 'gold' : ''} />
+        {sum('waiting_days') > 0 && <Stat label="Waiting for reader data" value={sum('waiting_days')} sub="not counted as absent or missing until the reader's data arrives" tone="gold" />}
         <Stat label="Need review" value={review} sub={`before payroll: late ${data.thresholds.late_days}+ times, absent ${data.thresholds.absent_days}+ days, incomplete days, long breaks`} tone={review ? 'gold' : ''} />
       </div>
     </>}
@@ -222,7 +225,7 @@ function PersonMonth({ id, month, user, picker, onBack }) {
       <tbody>{shown.map(d => {
         const quiet = ['off', 'upcoming', 'not_employed', 'holiday'].includes(d.status);
         const notes = [d.holiday, d.leave_type && (d.status === 'leave' || d.leave_part) ? `${d.leave_type}${d.leave_part && d.leave_part < 1 ? ' (half day)' : ''}` : null,
-          ['unscheduled', 'field'].includes(d.flag) ? FLAG[d.flag] : null,
+          d.flag && !['missing_in', 'missing_out'].includes(d.flag) ? FLAG[d.flag] : null,
           d.break_state && d.break_state !== 'ok' && d.break_state !== 'missing_in' ? (d.break_state === 'long' ? `Break ${d.long_break_min} min over` : BREAK[d.break_state]) : null,
           d.break_count > 1 ? `${d.break_count} breaks` : null, d.manual && d.note ? d.note : null,
           d.correction_waiting ? 'Correction request waiting' : null, d.overtime_status === 'pending' ? 'Overtime to approve' : null,

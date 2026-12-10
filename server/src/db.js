@@ -1,6 +1,7 @@
 import pg from 'pg';
 import bcrypt from 'bcryptjs';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 pg.types.setTypeParser(1082, v => v);            // date -> 'YYYY-MM-DD' string
 pg.types.setTypeParser(1700, v => Number(v));    // numeric -> number
@@ -30,9 +31,18 @@ export const DEFAULT_SETTINGS = {
   overtime_needs_approval: 'true',        // overtime counts only after someone approves it
   permission_max_hours: '3',              // the longest permission (a few hours off inside a working day)
   approval_reminder_days: '2',            // a request waiting this long is chased, and HR is told
+  // Exceptions (exceptions.js)
+  checkout_grace_min: '60',               // a missing check-out is raised only this long after the expected end of the day
+  break_punch_required: 'false',          // staff must punch out and in for the lunch break (off: only half-punched breaks are raised)
+  long_day_min: '720',                    // arrival to departure longer than this is raised for review (0 = never)
+  short_day_min: '120',                   // worked less than this on a full working day is raised for review (0 = never)
+  night_from_hour: '22',                  // punches from this hour...
+  night_to_hour: '5',                     // ...until this hour, outside the person's working hours, are raised (same hour = never)
 };
 // Settings that are yes/no rather than numbers.
-export const BOOLEAN_SETTINGS = ['annual_extra_day_every_2_years', 'annual_leave_during_probation', 'annual_prorate_first_year', 'overtime_needs_approval'];
+export const BOOLEAN_SETTINGS = ['annual_extra_day_every_2_years', 'annual_leave_during_probation', 'annual_prorate_first_year', 'overtime_needs_approval', 'break_punch_required'];
+// Settings that are an hour of the day.
+export const HOUR_SETTINGS = ['night_from_hour', 'night_to_hour'];
 
 export async function getSettings() {
   const rows = await q('SELECT key, value FROM settings');
@@ -41,8 +51,47 @@ export async function getSettings() {
   return s;
 }
 
+// Any fixed number, the same in every copy of the app: it names the lock that makes start-ups take turns.
+const INIT_LOCK = 482_771_301;
+const SCHEMA = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
+export const SCHEMA_HASH = createHash('sha256').update(SCHEMA).digest('hex').slice(0, 16);
+
+// Checks the tables before the first request. Several copies of the app can start at once (Vercel starts one
+// per cold instance), so the whole check runs in one transaction holding a transaction-level advisory lock:
+// the copies take turns instead of altering the same tables together (which deadlocked). A transaction lock,
+// not a session lock, because the hosted database is reached through a pooler that may hand each statement
+// to a different connection; a transaction always stays on one. schema.sql runs only when it has changed
+// since it last ran (its hash is kept in settings), so a normal cold start takes no table locks at all.
+// Everything is in the transaction: if any step fails, nothing is half done and the next start tries again.
 export async function initDb() {
-  await pool.query(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+  const client = await pool.connect();
+  const cq = async (text, params = []) => (await client.query(text, params)).rows;
+  const cq1 = async (text, params) => (await cq(text, params))[0] || null;
+  let fresh = false;
+  try {
+    await client.query('BEGIN');
+    // Wait at most this long for a table someone else is using, rather than queueing every request behind it.
+    await client.query("SET LOCAL lock_timeout = '15s'");
+    await client.query('SELECT pg_advisory_xact_lock($1)', [INIT_LOCK]);
+    const done = (await cq1("SELECT to_regclass('public.settings') IS NOT NULL AS ok")).ok
+      && (await cq1("SELECT value FROM settings WHERE key = 'schema_hash'"))?.value;
+    if (done !== SCHEMA_HASH) {
+      await client.query(SCHEMA);
+      await cq("INSERT INTO settings (key, value) VALUES ('schema_hash', $1) ON CONFLICT (key) DO UPDATE SET value = $1", [SCHEMA_HASH]);
+    }
+    // New default settings are added; values HR has changed are kept.
+    await cq('INSERT INTO settings (key, value) SELECT * FROM unnest($1::text[], $2::text[]) ON CONFLICT DO NOTHING',
+      [Object.keys(DEFAULT_SETTINGS), Object.values(DEFAULT_SETTINGS)]);
+    await onceOnUpgrade(cq, cq1);
+    fresh = !(await cq1('SELECT 1 FROM employees LIMIT 1'));
+    if (fresh) await firstRun(cq1, cq);
+    await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
   // The code names the Ethiopian time zone itself, but anyone reading the data in SQL should see local
   // times too. Hosted databases start on UTC; this makes Ethiopian time the database's default (new sessions).
   const tz = await q1('SHOW timezone');
@@ -51,17 +100,78 @@ export async function initDb() {
     await q(`ALTER DATABASE "${db.replace(/"/g, '""')}" SET timezone TO 'Africa/Addis_Ababa'`)
       .catch(e => console.warn('Could not set the database time zone:', e.message));
   }
-  for (const [k, v] of Object.entries(DEFAULT_SETTINGS))
-    await q('INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT DO NOTHING', [k, v]);
-  // Once, on upgrade: the built-in administrator is a login, not a person at work. Its empty days are removed.
-  if (!(await q1("SELECT 1 FROM settings WHERE key = 'system_account_done'"))) {
-    const sys = await q("UPDATE employees SET track_attendance = false WHERE employee_no = 'ADMIN' AND full_name = 'System Administrator' AND fingerprint_id IS NULL RETURNING id");
-    for (const a of sys) await q("DELETE FROM attendance WHERE employee_id = $1 AND check_in IS NULL AND NOT manual AND status IN ('absent', 'not_in')", [a.id]);
-    await q("INSERT INTO settings (key, value) VALUES ('system_account_done', '1') ON CONFLICT DO NOTHING");
-  }
-  if (await q1('SELECT 1 FROM employees LIMIT 1')) return;
+  if (fresh) console.log('Database initialised. Log in as ADMIN with the ADMIN_PASSWORD value.');
+}
 
-  // First run: the confirmed Trade Ethiopia defaults.
+// Data fixes that run once per database; a settings key records that each one is done, so a later
+// deliberate change by HR (for example switching tracking back on) is never undone.
+async function onceOnUpgrade(cq, cq1) {
+  const once = async (key, fix) => {
+    if (await cq1('SELECT 1 FROM settings WHERE key = $1', [key])) return;
+    await fix();
+    await cq("INSERT INTO settings (key, value) VALUES ($1, '1') ON CONFLICT DO NOTHING", [key]);
+  };
+  // The built-in administrator is a login, not a person at work. Its empty days are removed.
+  await once('system_account_done', async () => {
+    const sys = await cq("UPDATE employees SET track_attendance = false WHERE employee_no = 'ADMIN' AND full_name = 'System Administrator' AND fingerprint_id IS NULL RETURNING id");
+    for (const a of sys) await cq("DELETE FROM attendance WHERE employee_id = $1 AND check_in IS NULL AND NOT manual AND status IN ('absent', 'not_in')", [a.id]);
+  });
+  // The reader's own administrator (user "Admins", ID 00000001) was added as an employee. It is a system
+  // account, not a person: only while it has never punched, has no hire date and is a plain employee
+  // account is it marked "attendance not recorded" and its generated absences removed. Original punches
+  // and anything HR entered by hand are never touched; HR can switch tracking back on in Employees.
+  await once('reader_admin_done', async () => {
+    const sys = await cq(`UPDATE employees e SET track_attendance = false
+      WHERE e.employee_no = '00000001' AND lower(trim(e.full_name)) = 'admins' AND e.role = 'employee' AND e.hire_date IS NULL
+        AND e.track_attendance AND NOT EXISTS (SELECT 1 FROM punches p WHERE p.employee_id = e.id) RETURNING e.id`);
+    for (const a of sys) await cq("DELETE FROM attendance WHERE employee_id = $1 AND check_in IS NULL AND NOT manual AND status IN ('absent', 'not_in')", [a.id]);
+    if (sys.length) console.log('The reader administrator account "Admins" (00000001) is now a system account: attendance not recorded.');
+  });
+  // Exceptions move to their own table (attendance_exceptions). Nothing is deleted or changed in the old
+  // places: attendance.flag, its review_*/resolved_* columns and the audit log stay exactly as they are.
+  // Every row copied here is marked origin = 'migrated' and says where it came from.
+  await once('exceptions_table_done', async () => {
+    // 1. Days flagged now: open, or under review by whoever marked them.
+    await cq(`INSERT INTO attendance_exceptions (employee_id, date, kind, status, origin, detail, review_by, review_at)
+      SELECT a.employee_id, a.date, a.flag, CASE WHEN a.review_at IS NOT NULL THEN 'review' ELSE 'open' END, 'migrated',
+             '{"migrated_from":"attendance.flag"}', a.review_by, a.review_at
+      FROM attendance a WHERE a.flag IS NOT NULL ON CONFLICT DO NOTHING`);
+    // 2. Days settled since the resolved_* columns existed: who and when are copied; how it was settled is
+    //    read from the day's last change in the audit log.
+    await cq(`INSERT INTO attendance_exceptions (employee_id, date, kind, status, origin, detail, detected_at, resolved_by, resolved_at, resolution, resolution_note)
+      SELECT a.employee_id, a.date, a.resolved_flag, 'resolved', 'migrated', '{"migrated_from":"attendance.resolved_flag"}',
+             a.resolved_at, a.resolved_by, a.resolved_at,
+             CASE (SELECT l.action FROM audit_log l WHERE l.entity = 'attendance' AND l.entity_id = a.id::text AND l.old_value->>'flag' IS NOT NULL
+                   ORDER BY l.created_at DESC LIMIT 1)
+               WHEN 'accept' THEN 'accepted' WHEN 'bulk-fix' THEN 'legacy_working_day_time'
+               WHEN 'correction-approved' THEN 'correction_approved' ELSE 'corrected' END, a.note
+      FROM attendance a WHERE a.flag IS NULL AND a.resolved_at IS NOT NULL AND a.resolved_flag IS NOT NULL ON CONFLICT DO NOTHING`);
+    // 3. Days settled before those columns existed: rebuilt from the audit log, where the change took a flag away.
+    await cq(`INSERT INTO attendance_exceptions (employee_id, date, kind, status, origin, detail, detected_at, resolved_by, resolved_at, resolution, resolution_note)
+      SELECT DISTINCT ON ((l.old_value->>'employee_id')::int, (l.old_value->>'date')::date, l.old_value->>'flag')
+             (l.old_value->>'employee_id')::int, (l.old_value->>'date')::date, l.old_value->>'flag', 'resolved', 'migrated',
+             jsonb_build_object('migrated_from', 'audit_log', 'audit_id', l.id), l.created_at,
+             (SELECT id FROM employees WHERE id = l.user_id), l.created_at,
+             CASE l.action WHEN 'accept' THEN 'accepted' WHEN 'bulk-fix' THEN 'legacy_working_day_time'
+               WHEN 'correction-approved' THEN 'correction_approved' ELSE 'corrected' END, l.new_value->>'note'
+      FROM audit_log l
+      WHERE l.entity = 'attendance' AND l.action IN ('manual-edit', 'accept', 'bulk-fix', 'correction-approved')
+        AND l.old_value->>'flag' IS NOT NULL AND l.new_value->>'flag' IS NULL
+        AND l.old_value->>'employee_id' ~ '^[0-9]+$' AND l.old_value->>'date' ~ '^\\d{4}-\\d{2}-\\d{2}'
+        AND EXISTS (SELECT 1 FROM employees e WHERE e.id = (l.old_value->>'employee_id')::int)
+      ORDER BY (l.old_value->>'employee_id')::int, (l.old_value->>'date')::date, l.old_value->>'flag', l.created_at DESC
+      ON CONFLICT DO NOTHING`);
+    // 4. A reader that has not sent anything for over an hour: the days since it stopped are worked out
+    //    again once by the scheduler (engine.js recheckAfterSync), so they wait for its data instead of
+    //    showing as absences or missing punches. Days HR set by hand are never recalculated.
+    const behind = await cq1(`SELECT (min(last_sync_at) AT TIME ZONE 'Africa/Addis_Ababa')::date::text AS day FROM devices
+      WHERE last_sync_at IS NOT NULL HAVING min(last_sync_at) < now() - interval '1 hour'`);
+    if (behind?.day) await cq("INSERT INTO settings (key, value) VALUES ('recalc_from', $1) ON CONFLICT (key) DO NOTHING", [behind.day]);
+  });
+}
+
+// First run: the confirmed Trade Ethiopia defaults.
+async function firstRun(q1, q) {
   const branch = await q1("INSERT INTO branches (name) VALUES ('Head Office') RETURNING id");
   const shift = await q1("INSERT INTO shifts (name) VALUES ('Standard') RETURNING id");
   // 8:45-17:30 (2:45-11:30 Ethiopian time), lunch 12:30-13:30, Monday to Friday
@@ -82,5 +192,4 @@ export async function initDb() {
   const hash = await bcrypt.hash(process.env.ADMIN_PASSWORD || 'ChangeMe123', 10);
   await q(`INSERT INTO employees (employee_no, full_name, role, department_id, shift_id, hire_date, password_hash, track_attendance)
            VALUES ('ADMIN', 'System Administrator', 'admin', $1, $2, CURRENT_DATE, $3, false)`, [dept.id, shift.id, hash]);
-  console.log('Database initialised. Log in as ADMIN with the ADMIN_PASSWORD value.');
 }

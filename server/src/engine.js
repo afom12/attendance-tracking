@@ -1,6 +1,7 @@
 // Attendance rules: turns raw fingerprint punches into one attendance record per employee per day.
 import { q, q1, getSettings } from './db.js';
 import { local, toUTC, weekdayOf, addDays, today, notify } from './util.js';
+import { detectIssues, syncExceptions, readerCoverage, raiseConflict, flagOf } from './exceptions.js';
 
 // The schedule row for an employee on a date, or null when it is not a working day for them.
 // An employee with any personal days (part-time staff) uses only those days.
@@ -126,14 +127,20 @@ export function overtimeFields(old, minutes, s) {
 // What one person's day is by the rules, without saving anything. Used by processDay (which saves it)
 // and by the monthly report for a working day the scheduler has not recorded yet.
 // Returns null for no such person; { existing, manual: true } for a day HR set by hand;
-// otherwise { existing, r, part, ctx } where r is null when there is nothing to record (day off, not employed).
-export async function computeDay(empId, date, s) {
+// otherwise { existing, r, part, ctx, closed, waiting, issues } where r is null when there is nothing to
+// record (day off, not employed).
+//   closed   the expected end of the day plus checkout_grace_min has passed: problems can be raised
+//   waiting  closed, but the readers' punches for the day are not all in yet (a reader stopped sending):
+//            nothing is called absent or missing until they are
+//   issues   the day's genuine problems (exceptions.js detectIssues), when closed and not waiting
+// opts.coverage: until when the readers' punches are in (readerCoverage), to save reading it again.
+export async function computeDay(empId, date, s, opts = {}) {
   s = s || await getSettings();
   const emp = await q1('SELECT id, hire_date, active, left_on, track_attendance FROM employees WHERE id=$1', [empId]);
   if (!emp) return null;
   const existing = await q1('SELECT * FROM attendance WHERE employee_id=$1 AND date=$2', [empId, date]);
   if (existing?.manual) return { existing, manual: true };   // HR edits are never overwritten
-  const nowL = local(new Date());
+  const now = opts.now || new Date(), nowL = local(now);
   const ctx = await dayContext(empId, date), sched = ctx.sched;
   const rows = await q('SELECT punched_at, source FROM punches WHERE employee_id=$1 AND punched_at >= $2 AND punched_at < $3 ORDER BY punched_at',
     [empId, toUTC(date, 0), toUTC(date, 1440)]);
@@ -142,21 +149,27 @@ export async function computeDay(empId, date, s) {
   for (const { punched_at } of rows)
     if (!times.length || punched_at - times.at(-1) >= +s.dedupe_min * 60000) times.push(punched_at);
   const { holiday, fullLeave: leave } = ctx;
-  const dayOver = date < nowL.date || (date === nowL.date && nowL.min >= (sched ? sched.end_min : 1440));
+  const endMin = sched ? sched.end_min : 1440;
+  const dayOver = date < nowL.date || (date === nowL.date && nowL.min >= endMin);
+  // A missing check-out is a problem only once the expected end of the day (after half-day leave and
+  // permissions) and the grace time after it have both passed: people often leave a little late.
+  const closesAt = toUTC(date, endMin + +s.checkout_grace_min);
+  const coverage = opts.coverage !== undefined ? opts.coverage : await readerCoverage();
+  const behind = t => !!coverage && coverage < t;
+  const closed = now >= closesAt, waiting = closed && behind(closesAt);
 
-  let r;
+  let r, issues = [], breaks = [];
   // One punch in the second half of the working day is someone leaving who did not record arriving.
   // Reading it as an arrival would make them hours late (a half day) with a missing departure, which is wrong twice.
   // A phone check-in is pressed on purpose to arrive, so this guess applies to reader punches only.
   const fromPhone = rows.some(p => String(p.source || '').startsWith('phone'));
   const loneLeaving = times.length === 1 && sched && !holiday && !leave && !fromPhone && local(times[0]).min >= Math.round((sched.start_min + sched.end_min) / 2);
   if (loneLeaving) {
-    r = { check_in: null, check_out: times[0], status: 'present', late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0, flag: 'missing_in' };
+    r = { check_in: null, check_out: times[0], status: 'present', late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0, flag: null };
   } else if (times.length) {
-    const { inAt, outAt, breaks } = splitPunches(times, sched, { dayOver });
-    r = computeRecord({ inAt, outAt, sched, holiday, leave, dayOver, s, breaks });
-    // A phone check-in made outside the office is shown to HR for review.
-    if (!r.flag && rows.some(p => p.source === 'phone-field')) r.flag = 'field';
+    const split = splitPunches(times, sched, { dayOver });
+    breaks = split.breaks;
+    r = computeRecord({ inAt: split.inAt, outAt: split.outAt, sched, holiday, leave, dayOver: closed && !waiting, s, breaks });
   } else {
     let status;
     if (leave) status = 'leave';
@@ -164,21 +177,33 @@ export async function computeDay(empId, date, s) {
     // Someone who has left keeps their record up to their last day; nothing is added after it.
     else if (!sched || date > nowL.date || (emp.hire_date && date < emp.hire_date) ||
              (!emp.active && (!emp.left_on || date > emp.left_on)) || !emp.track_attendance) status = null;
-    else status = dayOver ? 'absent' : 'not_in';
-    if (!status) return { existing, r: null, ctx };
+    // No punches, and the reader has not sent everything up to the end of that day: not known yet, not absent.
+    else status = !dayOver ? 'not_in' : behind(toUTC(date, endMin)) ? 'no_data' : 'absent';
+    if (!status) return { existing, r: null, ctx, closed, waiting, issues };
     r = { check_in: null, check_out: null, status, late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0, flag: null };
   }
+  if (times.length && closed && !waiting)
+    issues = detectIssues({ r, times, sources: rows.map(p => p.source), sched, ctx, s, loneLeaving, breaks,
+      approvedOt: existing?.overtime_status === 'approved' ? existing.overtime_ok_min : 0 });
+  // The flag the rules give the day by themselves; processDay replaces it with the day's open exceptions.
+  r.flag = flagOf(issues.map(i => ({ kind: i.kind, status: 'open' })));
   const part = r.status === 'leave' || r.status === 'holiday' ? 0 : ctx.leavePart;
-  return { existing, r, part, ctx };
+  return { existing, r, part, ctx, closed, waiting, issues };
 }
 
-export async function processDay(empId, date, s) {
+export async function processDay(empId, date, s, opts = {}) {
   s = s || await getSettings();
-  const c = await computeDay(empId, date, s);
+  const c = await computeDay(empId, date, s, opts);
   if (!c) return null;
   if (c.manual) return c.existing;
   const { existing, r, part, ctx } = c;
-  if (!r) { if (existing) await q('DELETE FROM attendance WHERE id=$1', [existing.id]); return null; }
+  if (!r) {
+    if (existing) await q('DELETE FROM attendance WHERE id=$1', [existing.id]);
+    await syncExceptions(empId, date, { closed: true, waiting: false, issues: [] });
+    return null;
+  }
+  // The day's flag is its most important open exception; one HR accepted or corrected does not come back.
+  r.flag = await syncExceptions(empId, date, c);
   const ot = overtimeFields(existing, r.overtime_min, s);
   return q1(`INSERT INTO attendance (employee_id, date, check_in, check_out, status, late_min, early_min, worked_min, overtime_min, flag,
                  leave_part, excused_min, overtime_status, overtime_ok_min, overtime_by, overtime_note, break_out, break_in, break_min, long_break_min, break_count)
@@ -193,17 +218,51 @@ export async function processDay(empId, date, s) {
 }
 
 export async function processRange(from, to, empIds) {
-  const s = await getSettings();
+  const s = await getSettings(), coverage = await readerCoverage();
   const ids = empIds || (await q('SELECT id FROM employees WHERE active AND track_attendance')).map(r => r.id);
   const last = to > today() ? today() : to;
   for (let d = from; d <= last; d = addDays(d, 1))
-    for (const id of ids) await processDay(id, d, s);
+    for (const id of ids) await processDay(id, d, s, { coverage });
+}
+
+// After a reader catches up, the days it held back are worked out again from the punches now on record:
+// "waiting for reader data" days become what the punches say; held exceptions open again or clear.
+// Runs from the scheduler, and does work only when the readers' data has moved on since the last run.
+// budgetMs: after a long outage there can be thousands of days to work out, more than one cloud request
+// may take (Vercel stops it at 60 s). The work then stops after this long and the next run carries on:
+// the days already done no longer wait, recalc_from moves on to the first day not done, and the sync is
+// marked as handled only once everything is done. At least one day is done per run, so it always progresses.
+export async function recheckAfterSync({ budgetMs = 30000 } = {}) {
+  const coverage = await readerCoverage();
+  if (!coverage) return 0;
+  const seen = (await q1("SELECT value FROM settings WHERE key='reader_coverage_seen'"))?.value;
+  if (seen && new Date(seen) >= coverage) return 0;
+  const started = Date.now(), over = () => Date.now() - started >= budgetMs;
+  const s = await getSettings(), since = addDays(today(), -62);
+  const days = await q(`SELECT employee_id, date FROM attendance WHERE status='no_data' AND NOT manual AND date >= $1
+                        UNION SELECT employee_id, date FROM attendance_exceptions WHERE status='held' AND date >= $1 ORDER BY 2, 1`, [since]);
+  let done = 0;
+  for (const d of days) {
+    if (done && over()) return done;
+    await processDay(d.employee_id, d.date, s, { coverage }); done++;
+  }
+  // A one-off recalculation asked for when this version was installed (db.js): from the day the reader stopped.
+  const from = (await q1("SELECT value FROM settings WHERE key='recalc_from'"))?.value;
+  if (from) {
+    for (let d = from < since ? since : from; d <= today(); d = addDays(d, 1)) {
+      if (done && over()) { await q("UPDATE settings SET value=$1 WHERE key='recalc_from'", [d]); return done; }
+      await processRange(d, d); done++;
+    }
+    await q("DELETE FROM settings WHERE key='recalc_from'");
+  }
+  await q(`INSERT INTO settings (key, value) VALUES ('reader_coverage_seen', $1) ON CONFLICT (key) DO UPDATE SET value=$1`, [coverage.toISOString()]);
+  return days.length;
 }
 
 // Store punches (skipping exact duplicates), link them to employees, and recalculate the affected days.
 export async function ingestPunches(list, { deviceId = null, source = 'device', note = null } = {}) {
   let saved = 0, unknown = 0;
-  const touched = new Set();
+  const touched = new Map();
   for (const p of list) {
     if (!p.fingerprint_id || !(p.at instanceof Date) || isNaN(p.at)) continue;
     const emp = await q1('SELECT id FROM employees WHERE fingerprint_id=$1', [String(p.fingerprint_id)]);
@@ -212,10 +271,15 @@ export async function ingestPunches(list, { deviceId = null, source = 'device', 
       [deviceId, String(p.fingerprint_id), emp?.id ?? null, p.at, source, note]);
     if (!row) continue;
     saved++;
-    if (emp) touched.add(emp.id + '|' + local(p.at).date); else unknown++;
+    if (emp) { const key = emp.id + '|' + local(p.at).date; touched.set(key, [...(touched.get(key) || []), p.at]); } else unknown++;
   }
-  const s = await getSettings();
-  for (const key of touched) { const [id, date] = key.split('|'); await processDay(+id, date, s); }
+  const s = await getSettings(), coverage = await readerCoverage();
+  for (const [key, times] of touched) {
+    const [id, date] = key.split('|');
+    const row = await processDay(+id, date, s, { coverage });
+    // A day HR already set by hand is never recalculated: new punches that disagree with it are raised for HR.
+    if (row?.manual) await raiseConflict(row, times, +s.dedupe_min);
+  }
   if (deviceId) await q('UPDATE devices SET last_sync_at = now() WHERE id=$1', [deviceId]);
   return { received: list.length, saved, unknown };
 }

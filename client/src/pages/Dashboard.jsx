@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useLoad, usePrefs, Avatar, Chip, Icon, Empty, ErrorNote, nowMin, hours, minOf, breakText, onBreak } from '../lib.jsx';
+import { useLoad, usePrefs, Avatar, Chip, Icon, Empty, ErrorNote, nowMin, hours, minOf, breakText, onBreak, FLAG_TEXT } from '../lib.jsx';
 import { SERIES, StackedDays, Arrivals, Legend, CountUp } from '../charts.jsx';
 import { FixRecord } from './Team.jsx';
 
@@ -10,7 +10,6 @@ import { FixRecord } from './Team.jsx';
 const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const pct = (a, b) => b > 0 ? Math.round(a / b * 100) : null;
 const SOURCE = { device: ['finger', 'Fingerprint'], phone: ['phone', 'Phone, in the office'], 'phone-field': ['phone', 'Phone, outside'], import: ['download', 'Imported'] };
-const FLAG = { missing_in: 'No arrival recorded', missing_out: 'No departure recorded', unscheduled: 'Not a working day', field: 'Recorded outside the office' };
 // Table filters. "in" = arrived today (on time, late or on an extra day).
 const FILTERS = [
   ['all', 'Everyone', () => true],
@@ -120,7 +119,7 @@ function TodayTable({ rows, date, user, onChanged }) {
               {r.long_break_min > 0 && <small className="late"> +{r.long_break_min} min</small>}</td>
             <td className="num">{r.check_out ? fmtTime(r.check_out) : '–'}</td>
             <td className="num">{worked(r)}</td>
-            <td><div className="st"><Chip status={r.status} />{r.flag && <span className="tag warn">{FLAG[r.flag] || r.flag}</span>}</div></td>
+            <td><div className="st"><Chip status={r.status} />{r.flag && <span className="tag warn">{FLAG_TEXT[r.flag] || r.flag}</span>}</div></td>
             <td className="src">{ic && <Icon name={ic} />}{src}</td>
             {canFix && <td className="act">{r.employee_id !== user.id && r.status !== 'off' && <button className="quiet" onClick={() => setFix(r)}>Fix</button>}</td>}
           </tr>); })}</tbody>
@@ -160,7 +159,7 @@ export default function Dashboard({ user }) {
   const watch = [
     { n: w.missing_in, icon: 'alert', tone: 'gold', label: 'No arrival recorded', to: '/exceptions?flag=missing_in' },
     { n: w.missing_out, icon: 'alert', tone: 'gold', label: 'No departure recorded', to: '/exceptions?flag=missing_out' },
-    { n: otherFlags, icon: 'alert', tone: 'gold', label: 'Other days to check (day off, outside the office)', to: '/exceptions?flag=other' },
+    { n: otherFlags, icon: 'alert', tone: 'gold', label: 'Other exceptions to review (breaks, unusual days, conflicts)', to: '/exceptions?flag=other' },
     { n: w.corrections, icon: 'edit', tone: 'blue', label: 'Attendance corrections waiting', to: '/approvals' },
     { n: w.requests, icon: 'check', tone: 'blue', label: 'Leave, permission and overtime requests waiting', to: '/approvals' },
     { n: w.devices, icon: 'finger', tone: 'red', label: 'Fingerprint reader problems', to: '/settings?tab=Devices', hr: true },
@@ -195,7 +194,7 @@ export default function Dashboard({ user }) {
         <Kpi label="Not in yet" value={t.not_in} icon="hourglass" tone="" to="/team" sub="Expected, no punch so far" />
         <Kpi label="Absent" value={t.absent} icon="alert" tone="red" to="/team" goodWhenUp={false} sub="Working day over, no punch" />
         <Kpi label="On leave" value={t.leave} icon="plane" tone="blue" to="/leave-calendar" sub="Approved leave today" />
-        <Kpi label="To fix" value={w.exceptions} icon="edit" tone="gold" to="/exceptions" sub="Incomplete days, last 60 days" />
+        <Kpi label="Exceptions" value={w.exceptions} icon="edit" tone="gold" to="/exceptions" sub="Unresolved or under review, last 60 days" />
       </div>
 
       <div className="dash-grid">

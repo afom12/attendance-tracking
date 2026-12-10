@@ -9,8 +9,8 @@ export const COMPANY = 'Trade Ethiopia';
 const madeOn = () => { const d = new Date(Date.now() + 3 * 36e5).toISOString(); return `${d.slice(0, 10)} ${d.slice(11, 16)} (Ethiopian time)`; };
 const clock = m => m == null ? '' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 export const shiftText = s => !s ? '' : `${clock(s.start_min)}-${clock(s.end_min)}${s.break_start != null ? ` (break ${clock(s.break_start)}-${clock(s.break_end)})` : ''}`;
-export const EXCEPTION_LABEL = { pending: 'Pending', under_review: 'Under review', resolved: 'Resolved' };
-const KIND_LABEL = { late: 'Late', absent: 'Absent', leave: 'On leave', missing: 'Missing punches', incomplete: 'Incomplete', corrected: 'Corrected by HR', breaks: 'Break problems' };
+export const EXCEPTION_LABEL = { pending: 'Unresolved', under_review: 'Under review', held: 'Waiting for reader data', resolved: 'Resolved' };
+const KIND_LABEL = { late: 'Late', absent: 'Absent', leave: 'On leave', missing: 'Missing punches', incomplete: 'Incomplete', corrected: 'Corrected by HR', breaks: 'Break problems', waiting: 'Waiting for reader data' };
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -45,7 +45,7 @@ const SUMMARY_COLS = [
   ['Employee ID', e => e.employee.employee_no, 13], ['Name', e => e.employee.full_name, 26], ['Position', e => e.employee.job_title || '', 18],
   ['Department', e => e.employee.department || '', 18], ['Working days', e => e.totals.scheduled_days, 9], ['Present', e => e.totals.present_days, 9],
   ['Late days', e => e.totals.late_days, 9], ['Late minutes', e => e.totals.late_min, 10], ['Absent days', e => e.totals.absent_days, 9],
-  ['Leave days', e => e.totals.leave_days, 9], ['Extra days', e => e.totals.extra_days, 9], ['No check-in', e => e.totals.missing_in, 10],
+  ['Waiting for reader data', e => e.totals.waiting_days, 11], ['Leave days', e => e.totals.leave_days, 9], ['Extra days', e => e.totals.extra_days, 9], ['No check-in', e => e.totals.missing_in, 10],
   ['No check-out', e => e.totals.missing_out, 10], ['Corrected by HR', e => e.totals.corrected_days, 11], ['Hours worked', e => Math.round(e.totals.worked_min / 6) / 10, 10],
   ['Early-leave minutes', e => e.totals.early_min, 12], ['Breaks', e => e.totals.breaks_total, 8], ['Break time (min)', e => e.totals.break_min, 11],
   ['Average break (min)', e => e.totals.avg_break_min, 11], ['Long breaks', e => e.totals.long_breaks, 9], ['Minutes over break', e => e.totals.long_break_min, 11],
@@ -119,32 +119,44 @@ function newDoc() {
   return new PDFDocument({ size: 'A4', layout: 'landscape', margins: { top: 36, bottom: 40, left: 36, right: 36 }, bufferPages: true,
     info: { Title: `${COMPANY}: monthly attendance activity`, Creator: `${COMPANY} attendance system` } });
 }
+// The footer sits in the bottom margin. pdfkit starts a new page for any text written below the margin, so
+// the margin is lifted while the footer is written (otherwise every footer adds a blank page).
 function footer(doc) {
   const range = doc.bufferedPageRange();
-  for (let i = 0; i < range.count; i++) {
+  for (let i = range.start; i < range.start + range.count; i++) {
     doc.switchToPage(i);
-    const y = doc.page.height - 28;
+    const bottom = doc.page.margins.bottom, y = doc.page.height - 28;
+    doc.page.margins.bottom = 0;
     doc.font('Helvetica').fontSize(7.5).fillColor(SOFT)
       .text(`${COMPANY} · Generated ${madeOn()}. Times are Ethiopian local time. Attendance facts for HR review; no pay calculations.`, 36, y, { lineBreak: false })
-      .text(`Page ${i + 1} of ${range.count}`, doc.page.width - 136, y, { width: 100, align: 'right', lineBreak: false });
+      .text(`Page ${i - range.start + 1} of ${range.count}`, doc.page.width - 136, y, { width: 100, align: 'right', lineBreak: false });
+    doc.page.margins.bottom = bottom;
   }
 }
 // A simple table that continues on new pages and repeats its header.
 function table(doc, cols, rows, { rowTone } = {}) {
   const x0 = doc.page.margins.left, width = doc.page.width - doc.page.margins.left - doc.page.margins.right;
   const total = cols.reduce((n, c) => n + c.w, 0), scale = width / total;
+  const limit = () => doc.page.height - doc.page.margins.bottom - 10;
+  // Headings may wrap onto two lines ("No check-out"): the heading band is as tall as its tallest label,
+  // so the first row always starts below it.
+  doc.font('Helvetica-Bold').fontSize(7.5);
+  const headH = Math.max(16, ...cols.map(c => doc.heightOfString(c.label, { width: c.w * scale - 6 }) + 9));
   const header = () => {
     let x = x0; const y = doc.y;
-    doc.rect(x0, y, width, 16).fill('#eef1f5');
+    doc.rect(x0, y, width, headH).fill('#eef1f5');
     doc.font('Helvetica-Bold').fontSize(7.5).fillColor(INK);
-    for (const c of cols) { doc.text(c.label, x + 3, y + 4.5, { width: c.w * scale - 6, align: c.align || 'left', lineBreak: false }); x += c.w * scale; }
-    doc.y = y + 16;
+    for (const c of cols) { doc.text(c.label, x + 3, y + 4.5, { width: c.w * scale - 6, align: c.align || 'left' }); x += c.w * scale; }
+    doc.x = x0; doc.y = y + headH;
   };
+  if (doc.y + headH + 14 > limit()) doc.addPage();   // never leave a heading alone at the foot of a page
   header();
   for (const r of rows) {
     doc.font('Helvetica').fontSize(7.5);
     const h = Math.max(14, ...cols.map((c, i) => doc.heightOfString(latin(r[i]), { width: c.w * scale - 6 }) + 6));
-    if (doc.y + h > doc.page.height - doc.page.margins.bottom - 10) { doc.addPage(); header(); }
+    if (doc.y + h > limit()) { doc.addPage(); header(); }
+    // Set after a possible page break: the heading above is bold, the rows are not.
+    doc.font('Helvetica').fontSize(7.5);
     const y = doc.y; let x = x0;
     cols.forEach((c, i) => {
       doc.fillColor(i === (rowTone?.col ?? -1) && rowTone.color(r) ? rowTone.color(r) : INK);
@@ -152,18 +164,20 @@ function table(doc, cols, rows, { rowTone } = {}) {
       x += c.w * scale;
     });
     doc.moveTo(x0, y + h).lineTo(x0 + width, y + h).lineWidth(0.5).strokeColor(LINE).stroke();
-    doc.y = y + h;
+    doc.x = x0; doc.y = y + h;
   }
 }
+// Statistic boxes, 8 to a row. The top of the block is read once: every text() call moves doc.y, so
+// reading it inside the loop made each box start lower than the one before.
 function stats(doc, items) {
-  const x0 = doc.page.margins.left, width = doc.page.width - x0 * 2, per = 8, w = width / per;
+  const x0 = doc.page.margins.left, width = doc.page.width - x0 * 2, per = 8, w = width / per, top = doc.y;
   items.forEach(([label, value], i) => {
-    const col = i % per, row = Math.floor(i / per), x = x0 + col * w, y = doc.y + row * 36;
+    const col = i % per, row = Math.floor(i / per), x = x0 + col * w, y = top + row * 36;
     doc.roundedRect(x + 2, y, w - 4, 32, 4).lineWidth(0.6).strokeColor(LINE).stroke();
     doc.font('Helvetica-Bold').fontSize(12).fillColor(INK).text(latin(value), x + 8, y + 4, { width: w - 16, lineBreak: false });
     doc.font('Helvetica').fontSize(7).fillColor(SOFT).text(label, x + 8, y + 20, { width: w - 16, lineBreak: false });
   });
-  doc.y += Math.ceil(items.length / per) * 36 + 6;
+  doc.x = x0; doc.y = top + Math.ceil(items.length / per) * 36 + 6;
 }
 
 export function personPdf(p, report) {
@@ -179,6 +193,8 @@ export function personPdf(p, report) {
     ['Absent', t.absent_days], ['On leave', t.leave_days], ['No check-in', t.missing_in], ['No check-out', t.missing_out],
     ['Hours worked', dur(t.worked_min) || '0'], ['Corrected by HR', t.corrected_days], ['Breaks', t.breaks_total], ['Break time', dur(t.break_min) || '0'],
     ['Average break', dur(t.avg_break_min) || '-'], ['Long breaks', t.long_breaks], ['No return from break', t.missing_break_in], ['Extra days', t.extra_days],
+    // Days whose reader data has not arrived yet: not absences, and not settled either.
+    ...(t.waiting_days ? [['Waiting for reader data', t.waiting_days]] : []),
   ]);
   if (p.attention.length) doc.font('Helvetica-Bold').fontSize(9).fillColor('#9a6700').text(latin('Needs attention: ' + attentionText(p.attention))).moveDown(0.4);
   table(doc, [
@@ -201,7 +217,7 @@ export function summaryPdf(report, filters) {
   // Payroll preparation summary for the selection.
   stats(doc, [['Employees', P.length], ['Present days', sum('present_days')], ['Late occurrences', sum('late_days')], ['Absent days', sum('absent_days')],
     ['Approved leave days', sum('leave_days')], ['Missing punches', sum('missing_in') + sum('missing_out')], ['Hours worked', dur(sum('worked_min')) || '0'],
-    ['Need review', P.filter(p => p.attention.length).length]]);
+    ...(sum('waiting_days') ? [['Waiting for reader data', sum('waiting_days')]] : []), ['Need review', P.filter(p => p.attention.length).length]]);
   const kind = DATE_KINDS[report.status] ? report.status : null;
   table(doc, [
     { label: 'Name', w: 20 }, { label: 'ID', w: 8 }, { label: 'Department', w: 12 }, { label: 'Working days', w: 6, align: 'right' },

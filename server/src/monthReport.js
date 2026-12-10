@@ -19,11 +19,17 @@ export const ATTENTION = { late_days: 3, absent_days: 2 };
 export const DAY_LABEL = {
   present: 'Present', late: 'Late', half_day: 'Late (half day)', absent: 'Absent', leave: 'On leave', holiday: 'Holiday',
   extra: 'Extra day', not_in: 'Not in yet', off: 'Day off', upcoming: 'Upcoming', not_employed: 'Not employed',
+  no_data: 'Waiting for reader data',
 };
 export const FLAG_LABEL = {
   missing_in: 'No check-in recorded', missing_out: 'No check-out recorded',
+  missing_break_out: 'No break-out recorded', missing_break_in: 'No break-in recorded', missing_break: 'No break punches',
+  conflicting_punches: 'Reader punches differ from the corrected times',
   unscheduled: 'Worked on a non-working day', field: 'Checked in outside the office',
+  long_day: 'Unusually long day', short_day: 'Unusually short day', night_punch: 'Punch at night',
 };
+// Problems that leave the day incomplete (a punch missing), as opposed to days that only need a look.
+const INCOMPLETE = ['missing_in', 'missing_out', 'missing_break_out', 'missing_break_in', 'missing_break'];
 export const BREAK_LABEL = {
   ok: 'Break', long: 'Longer than allowed', missing_in: 'Went out, no return punched', on_break: 'On break now',
   none: 'No break punched', not_analysed: 'Not analysed yet (recalculate the month)',
@@ -53,7 +59,7 @@ async function people(depts, { from, to, departmentId, employeeId, search }) {
 // Everything the month needs, read in a few queries for all the people at once.
 async function load(emps, from, to) {
   const ids = emps.map(e => e.id), shifts = [...new Set(emps.map(e => e.shift_id).filter(Boolean))];
-  const [rows, custom, shiftDays, holidays, leave, waiting, stale] = await Promise.all([
+  const [rows, custom, shiftDays, holidays, leave, waiting, stale, exceptions] = await Promise.all([
     q('SELECT * FROM attendance WHERE employee_id = ANY($1) AND date BETWEEN $2 AND $3', [ids, from, to]),
     q('SELECT * FROM employee_days WHERE employee_id = ANY($1)', [ids]),
     q('SELECT * FROM shift_days WHERE shift_id = ANY($1)', [shifts]),
@@ -67,6 +73,7 @@ async function load(emps, from, to) {
          AND EXISTS (SELECT 1 FROM punches p WHERE p.employee_id = a.employee_id
                      AND p.punched_at > a.check_in + interval '3 minutes'
                      AND p.punched_at < COALESCE(a.check_out, a.check_in + interval '1 day') - interval '3 minutes')`, [ids, from, to]),
+    q('SELECT employee_id, date, status FROM attendance_exceptions WHERE employee_id = ANY($1) AND date BETWEEN $2 AND $3', [ids, from, to]),
   ]);
   const by = (list, key) => { const m = new Map(); for (const x of list) { const k = key(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; };
   return {
@@ -75,6 +82,7 @@ async function load(emps, from, to) {
     holidays: new Map(holidays.map(h => [h.date, h.name])),
     leave: by(leave, x => x.employee_id), waiting: by(waiting, x => x.employee_id),
     stale: new Set(stale.map(x => x.id)),
+    exceptions: by(exceptions, x => x.employee_id + '|' + x.date),
   };
 }
 
@@ -95,6 +103,17 @@ function breakState(a, sched, stale, isToday) {
   if (!a.manual && a.check_out && sched?.break_start != null &&
       local(a.check_in).min < sched.break_start && local(a.check_out).min > sched.break_end) return 'none';
   return null;
+}
+
+// The Exceptions page's view of a day: pending (unresolved), under_review, held (waiting for reader data),
+// resolved, or null. A day worked out now (not stored) has no exception rows yet: its flag says pending.
+function exceptionStatus(rows, a) {
+  const st = new Set((rows || []).map(x => x.status));
+  if (st.has('open')) return 'pending';
+  if (st.has('review')) return 'under_review';
+  if (st.has('held')) return 'held';
+  if (st.has('resolved')) return 'resolved';
+  return a?.flag ? 'pending' : null;
 }
 
 async function daysOf(e, from, to, data, s) {
@@ -130,7 +149,7 @@ async function daysOf(e, from, to, data, s) {
       // The hours the person was expected to work that day (their own schedule or their shift).
       shift: working && sched ? { start_min: sched.start_min, end_min: sched.end_min, break_start: sched.break_start ?? null, break_end: sched.break_end ?? null } : null,
       // The Exceptions page's view of the day: pending, under_review, resolved, or null for no exception.
-      exception_status: a?.flag ? (a.review_at ? 'under_review' : 'pending') : a?.resolved_at ? 'resolved' : null,
+      exception_status: exceptionStatus(data.exceptions.get(e.id + '|' + date), a),
     });
   }
   return out;
@@ -144,7 +163,7 @@ export function totals(days) {
     worked_min: 0, late_min: 0, early_min: 0, overtime_ok_min: 0,
     break_days: 0, breaks_total: 0, complete_breaks: 0, break_min: 0, avg_break_min: 0, long_breaks: 0, long_break_min: 0,
     missing_break_in: 0, no_break_days: 0, multiple_break_days: 0, breaks_not_analysed: 0,
-    incomplete_days: 0, open_exceptions: 0, resolved_exceptions: 0,
+    incomplete_days: 0, open_exceptions: 0, resolved_exceptions: 0, waiting_days: 0,
   };
   for (const d of days) {
     if (d.working && d.status !== 'upcoming') t.scheduled_days++;
@@ -174,7 +193,8 @@ export function totals(days) {
     if (d.break_state === 'missing_in') t.missing_break_in++;
     if (d.break_state === 'none') t.no_break_days++;
     // Incomplete: a punch missing (check-in, check-out or the return from a break), or anything else still flagged.
-    if (d.flag || d.break_state === 'missing_in') t.incomplete_days++;
+    if (INCOMPLETE.includes(d.flag) || d.break_state === 'missing_in') t.incomplete_days++;
+    if (d.status === 'no_data' || d.exception_status === 'held') t.waiting_days++;
     if (d.exception_status === 'pending' || d.exception_status === 'under_review') t.open_exceptions++;
     if (d.exception_status === 'resolved') t.resolved_exceptions++;
   }
@@ -188,7 +208,8 @@ export const DATE_KINDS = {
   absent: d => d.status === 'absent',
   leave: d => d.working && (d.status === 'leave' || d.leave_part > 0),
   missing: d => d.flag === 'missing_in' || d.flag === 'missing_out',
-  incomplete: d => !!d.flag || d.break_state === 'missing_in',
+  incomplete: d => INCOMPLETE.includes(d.flag) || d.break_state === 'missing_in',
+  waiting: d => d.status === 'no_data' || d.exception_status === 'held',
   corrected: d => d.manual,
   breaks: d => d.break_state === 'long' || d.break_state === 'missing_in',
 };
@@ -204,6 +225,7 @@ export function attention(t) {
   if (t.missing_in + t.missing_out > 0) out.push({ key: 'missing', text: `${t.missing_in + t.missing_out} incomplete day${t.missing_in + t.missing_out === 1 ? '' : 's'}` });
   const other = t.needs_review - t.missing_in - t.missing_out;
   if (other > 0) out.push({ key: 'review', text: `${other} day${other === 1 ? '' : 's'} to review` });
+  if (t.waiting_days) out.push({ key: 'waiting', text: `${t.waiting_days} day${t.waiting_days === 1 ? '' : 's'} waiting for reader data` });
   if (t.corrections_waiting) out.push({ key: 'correction', text: `${t.corrections_waiting} correction${t.corrections_waiting === 1 ? '' : 's'} waiting` });
   if (t.overtime_waiting) out.push({ key: 'overtime', text: `Overtime to approve on ${t.overtime_waiting} day${t.overtime_waiting === 1 ? '' : 's'}` });
   if (t.long_breaks) out.push({ key: 'breaks', text: `${t.long_breaks} long break${t.long_breaks === 1 ? '' : 's'}` });
