@@ -1,13 +1,12 @@
 import { Fragment, useState } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
-import { useLoad, usePrefs, Avatar, Chip, Empty, ErrorNote, hours, todayISO } from '../lib.jsx';
+import { useLoad, usePrefs, Avatar, Chip, Empty, ErrorNote, hours, todayISO, FLAG_TEXT } from '../lib.jsx';
 
 // One person's page, opened from the dashboard: who they are, how the last 30 days went, their days,
 // leave and latest punches. Everything comes from endpoints that already check the viewer may see this person.
 
 const ROLE = { employee: 'Employee', supervisor: 'Supervisor', hr: 'HR', admin: 'Administrator', management: 'Management' };
 const EMPLOYMENT = { probation: 'On probation', permanent: 'Permanent', not_confirmed: 'Probation not confirmed' };
-const FLAG = { missing_in: 'No arrival recorded', missing_out: 'No departure recorded', unscheduled: 'Not a working day', field: 'Recorded outside the office' };
 const SOURCE = { device: 'Fingerprint', hikvision: 'Fingerprint', phone: 'Phone, in the office', 'phone-field': 'Phone, outside', import: 'Imported' };
 const addDaysISO = (iso, n) => new Date(Date.parse(iso) + n * 864e5).toISOString().slice(0, 10);
 
@@ -88,7 +87,7 @@ export default function Person() {
               <td>{a.break_out ? <>{fmtTime(a.break_out)}–{a.break_in ? fmtTime(a.break_in) : '?'}{a.long_break_min > 0 && <small className="late"> +{a.long_break_min} min</small>}</> : '—'}</td>
               <td>{a.check_out ? fmtTime(a.check_out) : '—'}</td>
               <td className="num">{hours(a.worked_min || 0)}</td><td className="num">{a.late_min || ''}</td>
-              <td>{[a.flag && FLAG[a.flag], a.manual && 'Edited by HR', a.note].filter(Boolean).join(' · ')}</td></tr>)}</tbody>
+              <td>{[a.flag && FLAG_TEXT[a.flag], a.manual && 'Edited by HR', a.note].filter(Boolean).join(' · ')}</td></tr>)}</tbody>
           </table></div> : days && <Empty>No days recorded in this period.</Empty>}
         </div>
 

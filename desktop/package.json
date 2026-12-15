@@ -1,0 +1,79 @@
+{
+  "name": "trade-ethiopia-attendance-desktop",
+  "productName": "Trade Ethiopia Attendance",
+  "version": "1.0.0",
+  "description": "Windows window for the Trade Ethiopia attendance system. It opens the hosted system; it keeps no attendance data of its own.",
+  "author": "Trade Ethiopia",
+  "private": true,
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "icon": "electron build/make-icon.js",
+    "dist": "electron-builder --win nsis --x64",
+    "test": "node test/desktop-test.mjs"
+  },
+  "build": {
+    "appId": "com.tradeethiopia.attendance",
+    "productName": "Trade Ethiopia Attendance",
+    "copyright": "Trade Ethiopia",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "electronDist": "node_modules/electron/dist",
+    "afterPack": "build/after-pack.js",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableCookieEncryption": true,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "TradeEthiopiaAttendance-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Trade Ethiopia Attendance",
+      "uninstallDisplayName": "Trade Ethiopia Attendance",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://attendance-tracking-dusky.vercel.app/desktop/"
+      }
+    ]
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "playwright-core": "^1.65.2"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
+}

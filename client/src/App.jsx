@@ -3,7 +3,9 @@ import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { api, store, usePrefs, Field, ErrorNote, useAction, Avatar, Modal, Icon, Brand, PasswordInput, ThemePicker } from './lib.jsx';
 import Home from './pages/Home.jsx';
 import { MyAttendance, MyLeave } from './pages/Mine.jsx';
-import { TeamToday, Approvals, Exceptions } from './pages/Team.jsx';
+import { TeamToday } from './pages/Team.jsx';
+import { Approvals } from './pages/Approvals.jsx';
+import { Exceptions } from './pages/Exceptions.jsx';
 import Employees from './pages/Employees.jsx';
 import { Reports, LeaveCalendar } from './pages/Reports.jsx';
 import Settings from './pages/Settings.jsx';
@@ -21,7 +23,7 @@ const NAV = [
     { to: '/leave', label: 'My leave', icon: 'plane', personal: true },
     { to: '/notifications', label: 'Notifications', icon: 'bell', count: 'notifications' }] },
   { group: 'Team', items: [
-    { to: '/team', label: 'Team today', icon: 'users', roles: TEAM },
+    { to: '/team', label: 'Daily attendance', icon: 'users', roles: TEAM },
     { to: '/approvals', label: 'Approvals', icon: 'check', roles: DECIDE, count: 'approvals' },
     { to: '/leave-calendar', label: 'Leave calendar', icon: 'calendar', roles: TEAM }] },
   { group: 'HR', items: [
@@ -135,7 +137,7 @@ export default function App() {
       {menu && <div className="scrim" onClick={() => setMenu(false)} />}
       <aside className={menu ? 'open' : ''}>
         <Brand />
-        <nav>
+        <nav className="side-nav">
           {groups.map(g => (
             <section key={g.group}>
               {groups.length > 1 && <h3>{g.group}</h3>}
@@ -165,10 +167,10 @@ export default function App() {
           <Route path="/notifications" element={<Notifications onRead={loadCounts} />} />
           {tracked && <Route path="/attendance" element={<MyAttendance />} />}
           {tracked && <Route path="/leave" element={<MyLeave />} />}
-          {can('/team') && <Route path="/team" element={<TeamToday />} />}
+          {can('/team') && <Route path="/team" element={<TeamToday user={user} />} />}
           {can('/team') && <Route path="/people/:id" element={<Person />} />}
           {can('/approvals') && <Route path="/approvals" element={<Approvals user={user} onDone={loadCounts} />} />}
-          {can('/exceptions') && <Route path="/exceptions" element={<Exceptions />} />}
+          {can('/exceptions') && <Route path="/exceptions" element={<Exceptions user={user} />} />}
           {can('/employees') && <Route path="/employees" element={<Employees user={user} />} />}
           {can('/leave-calendar') && <Route path="/leave-calendar" element={<LeaveCalendar />} />}
           {can('/reports') && <Route path="/reports" element={<Reports user={user} />} />}

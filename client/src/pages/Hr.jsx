@@ -73,52 +73,6 @@ export function Documents({ request, canAdd, canRemove, onChange }) {
 }
 
 // ---------- Approvals: permissions and overtime ----------
-export function PermissionApprovals({ rows, Decision, onDone }) {
-  const { fmtDate } = usePrefs();
-  if (!rows?.length) return null;
-  return (<>
-    <h2>Permissions</h2>
-    <ul className="list">{rows.map(p => (
-      <li key={p.id}><Avatar name={p.full_name} />
-        <div className="grow"><strong>{p.full_name} asks to be away from {clock(p.from_min)} to {clock(p.to_min)}</strong>
-          <small>{fmtDate(p.date)}. {p.reason}</small></div>
-        <div className="side"><Decision path="/permissions" id={p.id} onDone={onDone} /></div>
-      </li>))}</ul>
-  </>);
-}
-function OvertimeDecision({ row, onDone }) {
-  const [minutes, setMinutes] = useState(row.overtime_min);
-  const [rejecting, setRejecting] = useState(false);
-  const [note, setNote] = useState('');
-  const act = useAction();
-  const send = approve => act.run(async () => { await api('/overtime/' + row.id + '/decide', { method: 'POST', body: { approve, minutes: approve ? minutes : undefined, note } }); onDone(); });
-  if (rejecting) return (
-    <form className="inline" onSubmit={e => { e.preventDefault(); send(false); }}>
-      <input autoFocus placeholder="Reason for the employee" value={note} onChange={e => setNote(e.target.value)} required />
-      <button className="danger" disabled={act.busy}>Reject</button><button type="button" className="quiet" onClick={() => setRejecting(false)}>Back</button>
-      <ErrorNote>{act.error}</ErrorNote>
-    </form>
-  );
-  return (<>
-    <label className="mins"><input type="number" min="1" max={row.overtime_min} value={minutes} onChange={e => setMinutes(e.target.value)} aria-label="Minutes to approve" /><span>min</span></label>
-    <button onClick={() => setRejecting(true)}>Reject</button><button className="primary" onClick={() => send(true)} disabled={act.busy}>Approve</button><ErrorNote>{act.error}</ErrorNote>
-  </>);
-}
-export function OvertimeApprovals({ rows, onDone }) {
-  const { fmtDate, fmtTime } = usePrefs();
-  if (!rows?.length) return null;
-  return (<>
-    <h2>Overtime</h2>
-    <p className="hint" style={{ marginBottom: '1rem' }}>Time worked after the end of the day. It counts only when approved; you can approve part of it.</p>
-    <ul className="list">{rows.map(o => (
-      <li key={o.id}><Avatar name={o.full_name} />
-        <div className="grow"><strong>{o.full_name} stayed {o.overtime_min} minutes after the end of the day</strong>
-          <small>{fmtDate(o.date)}{o.check_out ? ', left at ' + fmtTime(o.check_out) : ''}</small></div>
-        <div className="side"><OvertimeDecision row={o} onDone={onDone} /></div>
-      </li>))}</ul>
-  </>);
-}
-
 // ---------- Standing in: someone decides for an approver who is away ----------
 export function StandIn({ user }) {
   const { fmtDate } = usePrefs();

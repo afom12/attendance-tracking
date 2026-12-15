@@ -112,16 +112,16 @@ aside { background: var(--side); color: var(--side-ink); padding: 1.25rem .85rem
 .brand span span { display: block; font-size: .78rem; color: var(--soft); }
 aside .brand b, .pitch .brand b, .topbar .brand b { color: #fff; }
 aside .brand span span, .pitch .brand span span, .topbar .brand span span { color: var(--side-soft); }
-nav { flex: 1; display: flex; flex-direction: column; gap: 1.35rem; }
-nav section { display: flex; flex-direction: column; gap: 2px; }
-nav h3 { font: 650 .68rem var(--body); color: var(--side-soft); padding: 0 .75rem .4rem; text-transform: uppercase; letter-spacing: .09em; }
-nav a { position: relative; display: flex; align-items: center; gap: .75rem; padding: .55rem .75rem; border-radius: 10px; color: var(--side-ink); text-decoration: none; font-weight: 500; font-size: .95rem; transition: background .15s, color .15s; }
-nav a svg.i { color: var(--side-soft); transition: color .15s; }
-nav a:hover { background: var(--side-line); }
-nav a.active { background: rgb(255 255 255 / .1); color: #fff; font-weight: 650; }
-nav a.active svg.i { color: #5ee0ad; }
-nav a.active::before { content: ""; position: absolute; left: -.85rem; top: .5rem; bottom: .5rem; width: 3px; border-radius: 0 3px 3px 0; background: #5ee0ad; }
-nav a .count { margin-left: auto; background: #f2b43a; color: #2b1d00; font-size: .72rem; font-weight: 750; min-width: 1.35rem; text-align: center; border-radius: 99px; padding: .05rem .4rem; }
+nav.side-nav { flex: 1; display: flex; flex-direction: column; gap: 1.35rem; }
+nav.side-nav section { display: flex; flex-direction: column; gap: 2px; }
+nav.side-nav h3 { font: 650 .68rem var(--body); color: var(--side-soft); padding: 0 .75rem .4rem; text-transform: uppercase; letter-spacing: .09em; }
+nav.side-nav a { position: relative; display: flex; align-items: center; gap: .75rem; padding: .55rem .75rem; border-radius: 10px; color: var(--side-ink); text-decoration: none; font-weight: 500; font-size: .95rem; transition: background .15s, color .15s; }
+nav.side-nav a svg.i { color: var(--side-soft); transition: color .15s; }
+nav.side-nav a:hover { background: var(--side-line); }
+nav.side-nav a.active { background: rgb(255 255 255 / .1); color: #fff; font-weight: 650; }
+nav.side-nav a.active svg.i { color: #5ee0ad; }
+nav.side-nav a.active::before { content: ""; position: absolute; left: -.85rem; top: .5rem; bottom: .5rem; width: 3px; border-radius: 0 3px 3px 0; background: #5ee0ad; }
+nav.side-nav a .count { margin-left: auto; background: #f2b43a; color: #2b1d00; font-size: .72rem; font-weight: 750; min-width: 1.35rem; text-align: center; border-radius: 99px; padding: .05rem .4rem; }
 .me { position: relative; margin-top: 1rem; padding-top: .9rem; border-top: 1px solid var(--side-line); }
 .me > button { width: 100%; justify-content: flex-start; gap: .7rem; text-align: left; background: none; border-color: transparent; box-shadow: none; padding: .45rem .5rem; color: var(--side-ink); min-height: 3rem; }
 .me > button:hover { background: var(--side-line); }

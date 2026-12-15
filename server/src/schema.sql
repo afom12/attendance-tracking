@@ -158,6 +158,13 @@ ALTER TABLE attendance ADD COLUMN IF NOT EXISTS break_min int NOT NULL DEFAULT 0
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS long_break_min int NOT NULL DEFAULT 0;
 -- How many times the person went out between arrival and departure (0 = no break punched).
 ALTER TABLE attendance ADD COLUMN IF NOT EXISTS break_count int NOT NULL DEFAULT 0;
+-- Exceptions: HR can mark one "under review" while looking into it; when a flagged day is fixed or accepted,
+-- which problem it had and who settled it when are kept, so a resolved exception never shows as open again.
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS review_by int REFERENCES employees;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS review_at timestamptz;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS resolved_flag text;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS resolved_by int REFERENCES employees;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS resolved_at timestamptz;
 -- The person's job, shown on reports (free text, e.g. "Accountant").
 ALTER TABLE employees ADD COLUMN IF NOT EXISTS job_title text;
 UPDATE attendance SET overtime_status = 'pending' WHERE overtime_min > 0 AND overtime_status IS NULL;
@@ -178,3 +185,22 @@ CREATE TABLE IF NOT EXISTS delegations (
   id serial PRIMARY KEY, from_id int NOT NULL REFERENCES employees, to_id int NOT NULL REFERENCES employees,
   start_date date NOT NULL, end_date date NOT NULL, reason text, created_by int REFERENCES employees,
   created_at timestamptz NOT NULL DEFAULT now(), cancelled_at timestamptz);
+
+-- ===== Attendance exceptions (Dec 2026) =====
+-- One row per problem with a day that needs HR's attention (exceptions.js). attendance.flag stays as the
+-- day's summary (its most important open problem) so the existing reports keep working.
+-- status: open | review | held (the reader's data for that day has not all arrived) | resolved.
+-- resolution: corrected | correction_approved | accepted | cleared (punches that arrived later complete
+-- the day) | legacy_working_day_time (the removed "use the working-day time" bulk action).
+-- origin: detected by the rules, or migrated from the attendance rows and audit log of earlier versions.
+-- Linked to the day by employee and date, so an exception's history survives a day being recalculated.
+CREATE TABLE IF NOT EXISTS attendance_exceptions (
+  id serial PRIMARY KEY, employee_id int NOT NULL REFERENCES employees, date date NOT NULL, kind text NOT NULL,
+  status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'review', 'held', 'resolved')),
+  detail jsonb NOT NULL DEFAULT '{}', origin text NOT NULL DEFAULT 'detected',
+  detected_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+  review_by int REFERENCES employees, review_at timestamptz,
+  resolved_by int REFERENCES employees, resolved_at timestamptz, resolution text, resolution_note text,
+  UNIQUE (employee_id, date, kind));
+CREATE INDEX IF NOT EXISTS attendance_exceptions_status ON attendance_exceptions (status, date);
+CREATE INDEX IF NOT EXISTS audit_log_entity ON audit_log (entity, entity_id);

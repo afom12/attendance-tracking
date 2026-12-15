@@ -95,3 +95,38 @@
 - Done: Reports > Monthly activity (month/year, department, status, name/ID search; summary with attention flags; person view with info, month stats, break stats, day-by-day table incl. break-out/break-in; Excel, PDF, print). Job position field on employees.
 - Tests: 7 files, 524 server checks pass; client build passes. Not yet checked in a browser; not yet deployed (push + merge, Vercel redeploys).
 - Known limit: a single mid-day punch cannot be told apart from leaving early, so "missing break-out" is not detectable; shown as "went out, no return punched" / "no break punched".
+
+## 8 Dec 2026 — Exceptions workflow + Reports rework
+- Done: exception details panel, Under review / Resolved statuses, Fix without reason (breaks editable, originals shown), audit kept with correction type; Reports restructured per HR brief (late/absent/missing views, individual report with shift and exception status, exports with company name, totals and date sheets).
+- Tests: 8 files, 568 server checks pass (new exceptions.js); client build passes. Not checked in a browser.
+- Deploy blocker: 37becd6 and today's work are not in main; Vercel deploys main.
+
+## 10 Dec 2026 — Exceptions redesign
+- attendance_exceptions table + migration, grace/break/unusual/conflict rules, reader-outage hold and recheck (time-budgeted), new Exceptions page; bulk working-day-time removed; waiting-for-reader-data figures in reports and exports.
+- Verified: server 648 checks / 9 files (throwaway DB), client build, migration + recheck on a throwaway copy of real local data (714 flags -> 714 exceptions, idempotent, punches/audit/HR days untouched), browser 32 checks (Edge, throwaway server), desktop 38 (dev copy) + 22 (installed app, separate profile) checks against the throwaway server.
+- Committed and pushed on reader-fetch-and-dashboard; not merged, not deployed; Neon untouched.
+- Before production: merge, deploy, confirm production devices table has only live readers, watch the first relay ticks (migration + recalc_from), check the Exceptions page with HR.
+
+## 15 Dec 2026 — Dashboard v2 (HR feedback), committed caf4775, not pushed/merged
+- Analytics first, 8 KPI tiles with 14-day sparklines, reader-behind banner, status board (person x 14 days), Today's punches with separate break columns and time line, weekday pattern. API /dashboard/team: waiting, coverage, shift, board_from, board.
+- Fixed in review: .cell class clash with Team week grid, legend square size, shift weekday, sparkline window, time line alignment.
+- Verified: server 661/664 (3 known date-dependent smoke leave checks fail 15-31 Dec, unrelated), new dashboard.js 17/17, client build, browser 3 roles x 4 widths x 2 themes, real-data accuracy 3 people x 12 days 0 mismatches.
+- smoke.js leave week kept inside the current year (separate commit); after it all 664 server checks pass.
+- Known: reader still unreachable (USB adapter unplugged).
+
+## 15 Dec 2026 — Daily attendance register (was Team today), committed
+- HR register of one day: summary cards that filter, four times + hours + status + note + Fix per person, legend and explanation, reader banner, week view in coloured squares, Excel export (new GET /attendance/day.xlsx, audited) and GET /attendance/day.
+- Verified: server 681/681, client build, browser 107/107 (3 roles x 4 widths x 2 themes + interactions), Dashboard layouts re-checked.
+
+## 15 Dec 2026 — Approvals page for HR, committed
+- Counts per type, oldest first with waiting age, filters, context to decide on the page, bulk approve/reject checked per item on the server, Decided tab (90 days, read only). New GET /approvals, POST /approvals/bulk, GET /approvals/decided.
+- Verified: server 723/723 (new approvals.js 42), client build, browser 36 layout + 29 interaction checks.
+
+## 15 Dec 2026 — Desktop check for the new pages, HR install guide, committed
+- desktop-test.mjs covers Dashboard, Daily attendance (Excel, week) and Approvals (Waiting/Decided), smallest window and print. HR 52/52, supervisor 46/46 against a throwaway copy.
+- Fixed: name searches ignored names stored with double spaces (lib.jsx fold(), 5 pages).
+- desktop/HR-INSTALL.md written. No app rebuild needed (the app loads the hosted site).
+
+## 15 Dec 2026 — Name spaces fix, dev server without scheduler, committed
+- One-time fix with audit entries; 8 local names fixed. hr.js: a name saved with extra spaces is tidied (check passes).
+- npm run dev starts without the scheduler; README says so.

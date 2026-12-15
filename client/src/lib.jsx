@@ -37,7 +37,7 @@ export function useLoad(path, deps = []) {
 
 // ---------- Language, Ethiopian calendar and Ethiopian clock ----------
 const AM = {
-  'Home': 'መነሻ', 'My attendance': 'የእኔ መገኘት', 'My leave': 'የእኔ ፈቃድ', 'Team today': 'የዛሬ ቡድን',
+  'Home': 'መነሻ', 'My attendance': 'የእኔ መገኘት', 'My leave': 'የእኔ ፈቃድ', 'Team today': 'የዛሬ ቡድን', 'Daily attendance': 'የዕለት መገኘት',
   'Approvals': 'ማጽደቂያዎች', 'Exceptions': 'ልዩ ሁኔታዎች', 'Employees': 'ሠራተኞች', 'Leave calendar': 'የፈቃድ ቀን መቁጠሪያ',
   'Reports': 'ሪፖርቶች', 'Settings': 'ቅንብሮች', 'Log out': 'ውጣ', 'Log in': 'ግባ', 'Password': 'የይለፍ ቃል',
   'Employee ID or email': 'የሠራተኛ መለያ ወይም ኢሜይል', 'Present': 'ተገኝቷል', 'Late': 'ዘግይቷል', 'Absent': 'ቀሪ',
@@ -66,6 +66,9 @@ export function toEthiopian(iso) {
 // A timestamp shown in East Africa Time, whatever the device's own time zone is.
 const eat = ts => new Date(new Date(ts).getTime() + 3 * 36e5);
 export const minToHHMM = m => m == null ? '' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+// Search text: lower case, and runs of spaces read as one. Some names are stored with two spaces,
+// which a page shows as one; without this, typing the name as shown would find nobody.
+export const fold = v => String(v ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
 export const hours = min => (Math.round(min / 6) / 10).toFixed(1);
 
 const Prefs = createContext(null);
@@ -122,8 +125,15 @@ export const onBreak = r => !!r?.break_out && !r.break_in && !r.check_out;
 // ---------- Small shared pieces ----------
 export const STATUS = {
   present: 'Present', late: 'Late', half_day: 'Half day', absent: 'Absent', leave: 'On leave', holiday: 'Holiday',
-  not_in: 'Not in yet', off: 'Day off', extra: 'Extra day',
+  not_in: 'Not in yet', off: 'Day off', extra: 'Extra day', no_data: 'Waiting for reader data',
   pending: 'Pending', approved: 'Approved', rejected: 'Rejected', cancelled: 'Cancelled',
+};
+// A day's exception (attendance.flag), in words. The Exceptions page explains each one in full.
+export const FLAG_TEXT = {
+  missing_in: 'No arrival recorded', missing_out: 'No departure recorded', missing_break_out: 'No break-out recorded',
+  missing_break_in: 'No break-in recorded', missing_break: 'No break punches', conflicting_punches: 'Punches differ from the correction',
+  unscheduled: 'Not a working day', field: 'Recorded outside the office', long_day: 'Unusually long day', short_day: 'Unusually short day',
+  night_punch: 'Punch at night',
 };
 export function Chip({ status }) {
   const { t } = usePrefs();

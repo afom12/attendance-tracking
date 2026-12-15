@@ -7,3 +7,4 @@ logs/
 relay/.env
 relay/state.json
 .env.cloud
+desktop/release/

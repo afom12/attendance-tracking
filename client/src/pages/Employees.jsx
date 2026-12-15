@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ImportEmployees } from './Hr.jsx';
-import { api, useLoad, usePrefs, Page, Drawer, Tabs, Avatar, Chip, Icon, PasswordInput, Field, ErrorNote, Empty, useAction, minToHHMM, todayISO, WEEKDAYS } from '../lib.jsx';
+import { api, useLoad, usePrefs, Page, Drawer, Tabs, Avatar, Chip, Icon, PasswordInput, Field, ErrorNote, Empty, useAction, minToHHMM, todayISO, WEEKDAYS, fold } from '../lib.jsx';
 import { LeaveForm } from './Mine.jsx';
 
 const addMonths = (iso, n) => {
@@ -309,7 +309,7 @@ export default function Employees({ user }) {
   const k = { alert: +(rules?.probation_alert_days ?? 14), absent: +(rules?.absence_alert_days || 0) || Infinity };
   const open = openId ? rows?.find(r => r.id === openId) : openId;   // always the freshest copy after a change
   const counts = Object.fromEntries(Object.entries(GROUPS).map(([key, g]) => [key, rows?.filter(r => g.test(r, k)).length || 0]));
-  const shown = rows?.filter(r => GROUPS[group].test(r, k) && (r.full_name + r.employee_no + (r.department || '')).toLowerCase().includes(find.toLowerCase()));
+  const shown = rows?.filter(r => GROUPS[group].test(r, k) && fold(r.full_name + ' ' + r.employee_no + ' ' + (r.department || '')).includes(fold(find)));
   return (
     <Page wide title={t('Employees')} hint={rows ? `${counts.active} ${counts.active === 1 ? 'person' : 'people'} working here, ${counts.probation} on probation. Choose a person to change their details, employment, working days, leave or password.` : undefined}
       actions={<><button onClick={() => setImporting(true)}><Icon name="users" />Add many</button><button className="primary" onClick={() => setOpenId(null)}><Icon name="plus" />Add an employee</button></>}>

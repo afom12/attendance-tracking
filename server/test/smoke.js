@@ -105,8 +105,17 @@ check('part-time (3 of 6 days) annual leave pro-rated to 8', r.list.find(x => x.
 
 const abelTk = await loginOwn('E001', abel.temp_password);
 const supTk = await loginOwn('E003', sup.temp_password);
+// The test leave week (Monday to Sunday): next week or later, and always inside the current year, because the
+// balances, the leave report and the employee list below all show the current year.
+const year = today.slice(0, 4);
 let nm = addDays(today, 7); while (wd(nm) !== 1) nm = addDays(nm, 1);       // a Monday next week or later
-if (nm.slice(0, 4) !== addDays(nm, 6).slice(0, 4)) nm = addDays(nm, 14);    // keep the test week inside one year
+if (addDays(nm, 6).slice(0, 4) !== year) {
+  // Late December: next week ends in the next year. Take the last Monday whose week still ends this year
+  // (leave may be asked for past days too)...
+  nm = `${year}-12-25`; while (wd(nm) !== 1) nm = addDays(nm, -1);
+  // ...unless that is the week the punches above were sent for: then two weeks before it, so leave and work never meet.
+  if (nm <= addDays(mon, 6)) nm = addDays(mon, -14);
+}
 r = await call('POST', '/api/leave/requests', { leave_type_id: annual.id, start_date: nm, end_date: addDays(nm, 6), reason: 'Family' }, abelTk);
 check('annual leave is closed during probation', r.status === 400 && /probation/.test(r.error), r);
 r = await call('PUT', '/api/settings', { annual_leave_during_probation: 'maybe' });
