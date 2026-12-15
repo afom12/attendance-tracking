@@ -117,3 +117,7 @@
 ## 15 Dec 2026 — Daily attendance register (was Team today), committed
 - HR register of one day: summary cards that filter, four times + hours + status + note + Fix per person, legend and explanation, reader banner, week view in coloured squares, Excel export (new GET /attendance/day.xlsx, audited) and GET /attendance/day.
 - Verified: server 681/681, client build, browser 107/107 (3 roles x 4 widths x 2 themes + interactions), Dashboard layouts re-checked.
+
+## 15 Dec 2026 — Approvals page for HR, committed
+- Counts per type, oldest first with waiting age, filters, context to decide on the page, bulk approve/reject checked per item on the server, Decided tab (90 days, read only). New GET /approvals, POST /approvals/bulk, GET /approvals/decided.
+- Verified: server 723/723 (new approvals.js 42), client build, browser 36 layout + 29 interaction checks.

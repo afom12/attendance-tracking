@@ -3,7 +3,8 @@ import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { api, store, usePrefs, Field, ErrorNote, useAction, Avatar, Modal, Icon, Brand, PasswordInput, ThemePicker } from './lib.jsx';
 import Home from './pages/Home.jsx';
 import { MyAttendance, MyLeave } from './pages/Mine.jsx';
-import { TeamToday, Approvals } from './pages/Team.jsx';
+import { TeamToday } from './pages/Team.jsx';
+import { Approvals } from './pages/Approvals.jsx';
 import { Exceptions } from './pages/Exceptions.jsx';
 import Employees from './pages/Employees.jsx';
 import { Reports, LeaveCalendar } from './pages/Reports.jsx';

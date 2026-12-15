@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, useLoad, usePrefs, Page, Modal, Avatar, Field, ErrorNote, Empty, useAction, todayISO, Tabs, Icon, FLAG_TEXT, hours, minOf, nowMin, onBreak } from '../lib.jsx';
 import { LOOK, vis, StatusChip, ReaderBanner } from '../status.jsx';
-import { Documents, PermissionApprovals, OvertimeApprovals, StandIn } from './Hr.jsx';
 
 // ---------- Daily attendance: HR's register of one day, and the week as coloured squares ----------
 // The Dashboard is the charts; this page is the detailed record: every person's four times, what each status
@@ -215,77 +214,6 @@ function DayView({ user, tabs, dept, setDept }) {
     </Page>
   );
 }
-
-// Approve with one click; rejecting asks for a short reason the employee will see.
-// `before` runs when Approve is pressed: it returns extra fields to send, or null to stop.
-function Decision({ path, id, onDone, before }) {
-  const [rejecting, setRejecting] = useState(false);
-  const [note, setNote] = useState('');
-  const act = useAction();
-  const send = approve => { const extra = approve && before ? before() : {}; if (extra) act.run(async () => { await api(`${path}/${id}/decide`, { method: 'POST', body: { approve, note, ...extra } }); onDone(); }); };
-  if (rejecting) return (
-    <form className="inline" onSubmit={e => { e.preventDefault(); send(false); }}>
-      <input autoFocus placeholder="Reason for the employee" value={note} onChange={e => setNote(e.target.value)} required />
-      <button className="danger" disabled={act.busy}>Reject</button><button type="button" className="quiet" onClick={() => setRejecting(false)}>Back</button>
-      <ErrorNote>{act.error}</ErrorNote>
-    </form>
-  );
-  return <><button onClick={() => setRejecting(true)}>Reject</button><button className="primary" onClick={() => send(true)} disabled={act.busy}>Approve</button><ErrorNote>{act.error}</ErrorNote></>;
-}
-
-export function Approvals({ user, onDone }) {
-  const { t, fmtDate } = usePrefs();
-  const [leave, loadLeave] = useLoad('/leave/requests?scope=pending');
-  const [corr, loadCorr] = useLoad('/corrections?scope=pending');
-  const [perms, loadPerms] = useLoad('/permissions?scope=pending');
-  const [over, loadOver] = useLoad('/overtime?scope=pending');
-  const [docs, setDocs] = useState(null);
-  const after = load => () => { load(); onDone?.(); };
-  const reloadLeave = after(loadLeave), reloadCorr = after(loadCorr);
-  const isHr = ['hr', 'admin'].includes(user?.role);
-  // Leave that needs a document and has none: HR may approve after seeing the paper, and says so.
-  const waive = r => () => {
-    if (!r.requires_attachment || r.documents > 0 || !isHr) return {};
-    const why = window.prompt(`${r.leave_type} leave needs a document and none is attached. If you have seen the paper yourself, write that here to approve.`);
-    return why?.trim() ? { document_waived: why.trim() } : null;
-  };
-  const nothing = leave && corr && perms && over && !leave.length && !corr.length && !perms.length && !over.length;
-  return (
-    <Page title={t('Approvals')} hint="Requests that are yours to decide. Nobody decides their own.">
-      {nothing && <Empty>Nothing is waiting for you.</Empty>}
-      {leave?.length > 0 && <>
-        <h2 style={{ marginTop: 0 }}>Leave</h2>
-        <ul className="list">{leave.map(r => (
-          <li key={r.id} className="wrap"><Avatar name={r.full_name} />
-            <div className="grow"><strong>{r.full_name} asks for {r.half ? 'half a day' : `${r.days} ${r.days === 1 ? 'day' : 'days'}`} of {r.leave_type.toLowerCase()} leave</strong>
-              <small>{fmtDate(r.start_date)}{r.half ? `, the ${r.half === 'am' ? 'morning' : 'afternoon'} only` : ''}{r.end_date !== r.start_date && ` to ${fmtDate(r.end_date)}`}{r.reason && `. ${r.reason}`}</small>
-              <span className="tags">
-                {r.balance && <span className={'tag ' + (r.balance.left_after < 0 ? 'bad' : 'good')}>{r.balance.left_after < 0 ? 'Not enough balance' : `${r.balance.left_after} of ${r.balance.entitled} days left after this`}</span>}
-                {r.also_away?.length > 0 && <span className="tag warn" title={r.also_away.join(', ')}>Also away then: {r.also_away.slice(0, 2).join(', ')}{r.also_away.length > 2 && ` +${r.also_away.length - 2}`}</span>}
-                {r.waiting_days >= 2 && <span className="tag warn">Waiting {r.waiting_days} days</span>}
-                {r.documents > 0 && <button className={'tag good as-button'} onClick={() => setDocs(docs === r.id ? null : r.id)} aria-expanded={docs === r.id}>{r.documents} document{r.documents === 1 ? '' : 's'} attached</button>}
-                {r.requires_attachment && !r.documents && <span className="tag bad">Document not attached yet</span>}
-              </span></div>
-            <div className="side"><Decision path="/leave/requests" id={r.id} onDone={reloadLeave} before={waive(r)} /></div>
-            {docs === r.id && <div className="below"><Documents request={r} /></div>}
-          </li>))}</ul>
-      </>}
-      {corr?.length > 0 && <>
-        <h2>Attendance corrections</h2>
-        <ul className="list">{corr.map(c => (
-          <li key={c.id}><Avatar name={c.full_name} />
-            <div className="grow"><strong>{c.full_name} says {[c.requested_in && `arrival was ${c.requested_in}`, c.requested_out && `departure was ${c.requested_out}`].filter(Boolean).join(' and ')}</strong>
-              <small>{fmtDate(c.date)}. {c.reason}</small></div>
-            <div className="side"><Decision path="/corrections" id={c.id} onDone={reloadCorr} /></div>
-          </li>))}</ul>
-      </>}
-      <PermissionApprovals rows={perms} Decision={Decision} onDone={after(loadPerms)} />
-      <OvertimeApprovals rows={over} onDone={after(loadOver)} />
-      {user && <StandIn user={user} />}
-    </Page>
-  );
-}
-
 
 // The problem a correction answers, shown at the top of the form.
 const EXCEPTION = {

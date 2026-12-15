@@ -777,15 +777,15 @@ api.post('/attendance/reprocess', HR, wrap(async (req, res) => {
 // Requests still waiting that this user is allowed to decide (see approvals.js for the rule).
 const DOCS = '(SELECT count(*)::int FROM leave_attachments x WHERE x.leave_request_id = r.id) AS documents';
 const WAITING = {
-  leave: () => [`SELECT r.*, e.full_name, e.department_id, d.name AS department, t.name AS leave_type, t.requires_attachment, ${DOCS} FROM leave_requests r
+  leave: () => [`SELECT r.*, e.full_name, e.employee_no, e.department_id, d.name AS department, t.name AS leave_type, t.requires_attachment, ${DOCS} FROM leave_requests r
       JOIN employees e ON e.id = r.employee_id JOIN leave_types t ON t.id = r.leave_type_id LEFT JOIN departments d ON d.id = e.department_id
       WHERE r.status = 'pending' AND r.employee_id <> $1 ORDER BY r.created_at`, []],
-  corrections: () => [`SELECT c.*, e.full_name, d.name AS department FROM corrections c JOIN employees e ON e.id = c.employee_id
+  corrections: () => [`SELECT c.*, e.full_name, e.employee_no, e.department_id, d.name AS department FROM corrections c JOIN employees e ON e.id = c.employee_id
       LEFT JOIN departments d ON d.id = e.department_id WHERE c.status = 'pending' AND c.employee_id <> $1 ORDER BY c.created_at`, []],
-  permissions: () => [`SELECT p.*, e.full_name, d.name AS department FROM permissions p JOIN employees e ON e.id = p.employee_id
+  permissions: () => [`SELECT p.*, e.full_name, e.employee_no, e.department_id, d.name AS department FROM permissions p JOIN employees e ON e.id = p.employee_id
       LEFT JOIN departments d ON d.id = e.department_id WHERE p.status = 'pending' AND p.employee_id <> $1 ORDER BY p.created_at`, []],
   // Overtime from the last two months that nobody has decided yet.
-  overtime: () => [`SELECT a.id, a.employee_id, a.date, a.check_in, a.check_out, a.overtime_min, a.worked_min, e.full_name, d.name AS department
+  overtime: () => [`SELECT a.id, a.employee_id, a.date, a.check_in, a.check_out, a.overtime_min, a.worked_min, e.full_name, e.employee_no, e.department_id, d.name AS department
       FROM attendance a JOIN employees e ON e.id = a.employee_id LEFT JOIN departments d ON d.id = e.department_id
       WHERE a.overtime_status = 'pending' AND a.employee_id <> $1 AND a.date >= $2 ORDER BY a.date`, [addDays(today(), -62)]],
 };
@@ -830,24 +830,27 @@ api.get('/corrections', wrap(async (req, res) => {
     JOIN employees e ON e.id = c.employee_id LEFT JOIN departments d ON d.id = e.department_id LEFT JOIN employees x ON x.id = c.decided_by
     WHERE c.employee_id = $1 ORDER BY c.created_at DESC LIMIT 200`, [req.user.id]));
 }));
-api.post('/corrections/:id/decide', wrap(async (req, res) => {
-  const c = await q1("SELECT * FROM corrections WHERE id=$1 AND status='pending'", [req.params.id]);
-  if (!c || !(await canDecide(req.user, c.employee_id))) fail(403, 'This request is not yours to decide');
-  if (!req.body.approve && !req.body.note?.trim()) fail(400, 'Give the employee a reason for rejecting');
-  if (req.body.approve) {
+// Each kind of request is decided by one function, used by its own route and by the bulk route
+// (POST /approvals/bulk), so every item of a bulk action passes exactly the same checks.
+async function decideCorrection(user, id, body) {
+  const c = await q1("SELECT * FROM corrections WHERE id=$1 AND status='pending'", [id]);
+  if (!c || !(await canDecide(user, c.employee_id))) fail(403, 'This request is not yours to decide');
+  if (!body.approve && !body.note?.trim()) fail(400, 'Give the employee a reason for rejecting');
+  if (body.approve) {
     const a = await q1('SELECT * FROM attendance WHERE employee_id=$1 AND date=$2', [c.employee_id, c.date]);
     const fmt = t => { if (!t) return null; const m = local(t).min; return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
-    await setManual(req.user, c.employee_id, c.date, {
+    await setManual(user, c.employee_id, c.date, {
       check_in: c.requested_in || fmt(a?.check_in), check_out: c.requested_out || fmt(a?.check_out),
       note: 'Correction: ' + c.reason }, 'correction-approved');
   }
   await q('UPDATE corrections SET status=$2, decided_by=$3, decided_at=now(), decision_note=$4 WHERE id=$1',
-    [c.id, req.body.approve ? 'approved' : 'rejected', req.user.id, req.body.note || null]);
-  await audit(req.user, req.body.approve ? 'approve' : 'reject', 'correction', c.id, c, req.body);
-  await notify(c.employee_id, `Correction ${req.body.approve ? 'approved' : 'rejected'} by ${req.user.full_name}`,
-    `${c.date}${req.body.note ? ': ' + req.body.note : ''}`, { link: '/attendance' });
-  res.json({ ok: true });
-}));
+    [c.id, body.approve ? 'approved' : 'rejected', user.id, body.note || null]);
+  await audit(user, body.approve ? 'approve' : 'reject', 'correction', c.id, c, body);
+  await notify(c.employee_id, `Correction ${body.approve ? 'approved' : 'rejected'} by ${user.full_name}`,
+    `${c.date}${body.note ? ': ' + body.note : ''}`, { link: '/attendance' });
+  return { ok: true };
+}
+api.post('/corrections/:id/decide', wrap(async (req, res) => res.json(await decideCorrection(req.user, req.params.id, req.body))));
 
 // ---------- Leave ----------
 api.get('/leave/balances', wrap(async (req, res) => {
@@ -965,24 +968,25 @@ api.get('/leave/requests', wrap(async (req, res) => {
     LEFT JOIN departments d ON d.id = e.department_id LEFT JOIN employees x ON x.id = r.decided_by
     WHERE ${where} ORDER BY r.created_at DESC LIMIT 300`, [depts, req.user.id]));
 }));
-api.post('/leave/requests/:id/decide', wrap(async (req, res) => {
-  const r = await q1("SELECT * FROM leave_requests WHERE id=$1 AND status='pending'", [req.params.id]);
-  if (!r || !(await canDecide(req.user, r.employee_id))) fail(403, 'This request is not yours to decide');
-  const approve = !!req.body.approve, note = req.body.note?.trim() || null;
+async function decideLeave(user, id, body) {
+  const r = await q1("SELECT * FROM leave_requests WHERE id=$1 AND status='pending'", [id]);
+  if (!r || !(await canDecide(user, r.employee_id))) fail(403, 'This request is not yours to decide');
+  const approve = !!body.approve, note = body.note?.trim() || null;
   if (!approve && !note) fail(400, 'Give the employee a reason for rejecting');
   if (approve) {
     const t = await q1('SELECT name, requires_attachment FROM leave_types WHERE id=$1', [r.leave_type_id]);
     const docs = (await q1('SELECT count(*)::int AS n FROM leave_attachments WHERE leave_request_id=$1', [r.id])).n;
     if (t.requires_attachment && !docs) {
       // HR may approve without the file when the paper was shown to them, and must say so.
-      const waived = isHr(req.user) && typeof req.body.document_waived === 'string' ? req.body.document_waived.trim() : '';
-      if (!waived) fail(400, `${t.name} leave needs a document (for example a medical certificate) and none is attached yet. Ask the employee to add it to the request.${isHr(req.user) ? ' If you have seen the paper yourself, approve with a note saying so.' : ''}`);
+      const waived = isHr(user) && typeof body.document_waived === 'string' ? body.document_waived.trim() : '';
+      if (!waived) fail(400, `${t.name} leave needs a document (for example a medical certificate) and none is attached yet. Ask the employee to add it to the request.${isHr(user) ? ' If you have seen the paper yourself, approve with a note saying so.' : ''}`);
       await q('UPDATE leave_requests SET document_waived=$2 WHERE id=$1', [r.id, waived]);
     }
   }
-  await settleLeave(req.user, r, approve, note);
-  res.json({ ok: true });
-}));
+  await settleLeave(user, r, approve, note);
+  return { ok: true };
+}
+api.post('/leave/requests/:id/decide', wrap(async (req, res) => res.json(await decideLeave(req.user, req.params.id, req.body))));
 api.post('/leave/requests/:id/cancel', wrap(async (req, res) => {
   const r = await q1('SELECT * FROM leave_requests WHERE id=$1', [req.params.id]);
   if (!r) fail(404, 'Not found');
@@ -1422,18 +1426,19 @@ api.get('/permissions', wrap(async (req, res) => {
   res.json(await q(`SELECT p.*, x.full_name AS decided_by_name FROM permissions p LEFT JOIN employees x ON x.id = p.decided_by
     WHERE p.employee_id=$1 ORDER BY p.date DESC, p.from_min LIMIT 200`, [id]));
 }));
-api.post('/permissions/:id/decide', wrap(async (req, res) => {
-  const p = await q1("SELECT * FROM permissions WHERE id=$1 AND status='pending'", [req.params.id]);
-  if (!p || !(await canDecide(req.user, p.employee_id))) fail(403, 'This request is not yours to decide');
-  const approve = !!req.body.approve, note = typeof req.body.note === 'string' ? req.body.note.trim() : '';
+async function decidePermission(user, id, body) {
+  const p = await q1("SELECT * FROM permissions WHERE id=$1 AND status='pending'", [id]);
+  if (!p || !(await canDecide(user, p.employee_id))) fail(403, 'This request is not yours to decide');
+  const approve = !!body.approve, note = typeof body.note === 'string' ? body.note.trim() : '';
   if (!approve && !note) fail(400, 'Give the employee a reason for rejecting');
-  await q('UPDATE permissions SET status=$2, decided_by=$3, decided_at=now(), decision_note=$4 WHERE id=$1', [p.id, approve ? 'approved' : 'rejected', req.user.id, note || null]);
+  await q('UPDATE permissions SET status=$2, decided_by=$3, decided_at=now(), decision_note=$4 WHERE id=$1', [p.id, approve ? 'approved' : 'rejected', user.id, note || null]);
   if (approve && p.date <= today()) await processDay(p.employee_id, p.date);
-  await audit(req.user, approve ? 'approve' : 'reject', 'permission', p.id, p, { approve, note });
-  await notify(p.employee_id, `Permission ${approve ? 'approved' : 'rejected'} by ${req.user.full_name}`,
+  await audit(user, approve ? 'approve' : 'reject', 'permission', p.id, p, { approve, note });
+  await notify(p.employee_id, `Permission ${approve ? 'approved' : 'rejected'} by ${user.full_name}`,
     `${p.date}, ${minToText(p.from_min)} to ${minToText(p.to_min)}${note ? '. ' + note : ''}`, { link: '/leave' });
-  res.json({ ok: true });
-}));
+  return { ok: true };
+}
+api.post('/permissions/:id/decide', wrap(async (req, res) => res.json(await decidePermission(req.user, req.params.id, req.body))));
 api.post('/permissions/:id/cancel', wrap(async (req, res) => {
   const p = await q1('SELECT * FROM permissions WHERE id=$1', [req.params.id]);
   if (!p) fail(404, 'Not found');
@@ -1454,25 +1459,123 @@ api.get('/overtime', wrap(async (req, res) => {
   res.json(await q(`SELECT a.id, a.date, a.check_out, a.overtime_min, a.overtime_status, a.overtime_ok_min, a.overtime_note, x.full_name AS decided_by_name
     FROM attendance a LEFT JOIN employees x ON x.id = a.overtime_by WHERE a.employee_id=$1 AND a.overtime_min > 0 AND a.date >= $2 ORDER BY a.date DESC`, [id, addDays(today(), -92)]));
 }));
-api.post('/overtime/:id/decide', wrap(async (req, res) => {
-  const a = await q1("SELECT * FROM attendance WHERE id=$1 AND overtime_status='pending'", [req.params.id]);
-  if (!a || !(await canDecide(req.user, a.employee_id))) fail(403, 'This overtime is not yours to decide');
-  const approve = !!req.body.approve, note = typeof req.body.note === 'string' ? req.body.note.trim() : '';
+async function decideOvertime(user, id, body) {
+  const a = await q1("SELECT * FROM attendance WHERE id=$1 AND overtime_status='pending'", [id]);
+  if (!a || !(await canDecide(user, a.employee_id))) fail(403, 'This overtime is not yours to decide');
+  const approve = !!body.approve, note = typeof body.note === 'string' ? body.note.trim() : '';
   if (!approve && !note) fail(400, 'Give the employee a reason for rejecting');
   // The approver may accept only part of the time.
   let minutes = a.overtime_min;
-  if (approve && req.body.minutes != null && req.body.minutes !== '') {
-    minutes = Math.round(Number(req.body.minutes));
+  if (approve && body.minutes != null && body.minutes !== '') {
+    minutes = Math.round(Number(body.minutes));
     if (!(minutes > 0 && minutes <= a.overtime_min)) fail(400, `Approve between 1 and ${a.overtime_min} minutes`);
   }
   const row = await q1('UPDATE attendance SET overtime_status=$2, overtime_ok_min=$3, overtime_by=$4, overtime_note=$5 WHERE id=$1 RETURNING *',
-    [a.id, approve ? 'approved' : 'rejected', approve ? minutes : 0, req.user.id, note || null]);
-  await audit(req.user, approve ? 'approve' : 'reject', 'overtime', a.id, { overtime_min: a.overtime_min, overtime_status: a.overtime_status }, { overtime_ok_min: row.overtime_ok_min, note });
+    [a.id, approve ? 'approved' : 'rejected', approve ? minutes : 0, user.id, note || null]);
+  await audit(user, approve ? 'approve' : 'reject', 'overtime', a.id, { overtime_min: a.overtime_min, overtime_status: a.overtime_status }, { overtime_ok_min: row.overtime_ok_min, note });
   // Approved overtime raises that day's limit for an unusually long day, so the day is checked again.
   if (approve && !row.manual) await processDay(a.employee_id, a.date);
-  await notify(a.employee_id, `Overtime ${approve ? 'approved' : 'not approved'} by ${req.user.full_name}`,
+  await notify(a.employee_id, `Overtime ${approve ? 'approved' : 'not approved'} by ${user.full_name}`,
     `${a.date}: ${approve ? `${minutes} of ${a.overtime_min} minutes count as overtime` : `${a.overtime_min} minutes after the end of the day do not count as overtime`}${note ? '. ' + note : ''}`, { link: '/attendance' });
-  res.json({ ok: true, overtime_ok_min: row.overtime_ok_min });
+  return { ok: true, overtime_ok_min: row.overtime_ok_min };
+}
+api.post('/overtime/:id/decide', wrap(async (req, res) => res.json(await decideOvertime(req.user, req.params.id, req.body))));
+
+// ---------- Approvals page: everything waiting, with context; bulk decisions; decisions already made ----------
+const DECIDE = { leave: decideLeave, permissions: decidePermission, overtime: decideOvertime, corrections: decideCorrection };
+const daysSince = ts => Math.max(0, daysBetween(local(new Date(ts)).date, today()));
+// What is waiting for this user, oldest first, each with what is needed to decide it on the page.
+// The rule for who may decide stays in waitingFor (canDecide); nothing is shown that the user could not decide.
+api.get('/approvals', wrap(async (req, res) => {
+  const items = [];
+  for (const kind of Object.keys(WAITING)) {
+    for (const r of await waitingFor(req.user, kind)) {
+      const base = { kind, id: r.id, employee_id: r.employee_id, full_name: r.full_name, employee_no: r.employee_no, department_id: r.department_id, department: r.department };
+      if (kind === 'leave') {
+        const t = await q1('SELECT * FROM leave_types WHERE id=$1', [r.leave_type_id]);
+        const bal = await getBalance(r.employee_id, t, +r.start_date.slice(0, 4));
+        const alsoAway = (await q(`SELECT e.full_name FROM leave_requests x JOIN employees e ON e.id = x.employee_id
+          WHERE x.status = 'approved' AND x.employee_id <> $1 AND e.department_id IS NOT DISTINCT FROM $2
+            AND x.start_date <= $4 AND x.end_date >= $3 ORDER BY e.full_name`, [r.employee_id, r.department_id, r.start_date, r.end_date])).map(x => x.full_name);
+        items.push({ ...base, date: r.start_date, since: r.created_at, leave_type: r.leave_type, start_date: r.start_date, end_date: r.end_date, half: r.half,
+          days: +r.days, reason: r.reason, requires_attachment: r.requires_attachment, documents: r.documents, also_away: alsoAway,
+          balance: { entitled: bal.entitled, used: bal.used, left_after: bal.entitled - bal.used - r.days } });
+      } else if (kind === 'permissions') {
+        items.push({ ...base, date: r.date, since: r.created_at, from_min: r.from_min, to_min: r.to_min, reason: r.reason });
+      } else if (kind === 'corrections') {
+        const now = await q1('SELECT check_in, check_out, break_out, break_in, status, flag FROM attendance WHERE employee_id=$1 AND date=$2', [r.employee_id, r.date]);
+        items.push({ ...base, date: r.date, since: r.created_at, requested_in: r.requested_in, requested_out: r.requested_out, reason: r.reason, record: now || null });
+      } else {
+        // Overtime has no request of its own: it waits from the day it was worked.
+        const sched = await scheduleFor(r.employee_id, r.date);
+        items.push({ ...base, date: r.date, since: toUTC(r.date, 0), check_in: r.check_in, check_out: r.check_out, worked_min: r.worked_min,
+          overtime_min: r.overtime_min, shift_end_min: sched?.end_min ?? null });
+      }
+    }
+  }
+  for (const x of items) x.waiting_days = daysSince(x.since);
+  items.sort((a, b) => new Date(a.since) - new Date(b.since) || a.full_name.localeCompare(b.full_name));
+  const counts = { leave: 0, permissions: 0, overtime: 0, corrections: 0 };
+  for (const x of items) counts[x.kind]++;
+  res.json({ items, counts });
+}));
+
+// Decide many at once. Each item goes through the same function as a single decision (canDecide, "nobody decides
+// their own", documents for leave, ...), one after the other; an item that is refused does not stop the others.
+// Overtime approved here is approved in full. Rejecting needs one reason, sent to every employee concerned.
+api.post('/approvals/bulk', allow('supervisor', 'hr', 'admin', 'management'), wrap(async (req, res) => {
+  const b = req.body || {}, approve = b.approve === true, note = typeof b.note === 'string' ? b.note.trim() : '';
+  if (typeof b.approve !== 'boolean') fail(400, 'Say whether to approve or reject');
+  if (!approve && !note) fail(400, 'Give the employees a reason for rejecting');
+  if (!Array.isArray(b.items) || !b.items.length) fail(400, 'Choose at least one request');
+  if (b.items.length > 200) fail(400, 'Decide at most 200 requests at a time');
+  const seen = new Set(), results = [];
+  for (const it of b.items) {
+    const kind = it?.kind, id = Number(it?.id);
+    const key = `${kind}:${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!DECIDE[kind] || !Number.isInteger(id) || id <= 0) { results.push({ kind, id: it?.id, ok: false, error: 'Unknown request' }); continue; }
+    try {
+      await DECIDE[kind](req.user, id, { approve, note });
+      results.push({ kind, id, ok: true });
+    } catch (e) {
+      if (!e.status) console.error('bulk decision', kind, id, e);
+      results.push({ kind, id, ok: false, error: e.status ? e.message : 'Something went wrong with this request' });
+    }
+  }
+  const done = results.filter(r => r.ok).length;
+  await audit(req.user, approve ? 'bulk-approve' : 'bulk-reject', 'approvals', null, null, { done, refused: results.length - done, note: note || null });
+  res.json({ done, refused: results.length - done, results });
+}));
+
+// Decisions of the last 90 days that this user may see: their departments (everything for HR and management),
+// and every decision they made themselves. Read only.
+api.get('/approvals/decided', allow('supervisor', 'hr', 'admin', 'management'), wrap(async (req, res) => {
+  const days = Math.min(365, Math.max(1, +req.query.days || 90));
+  const p = [await visibleDepartments(req.user), req.user.id, days];
+  const seeable = `(($1::int[] IS NULL OR e.department_id = ANY($1)) OR x.id = $2)`;
+  const common = `e.id AS employee_id, e.full_name, e.employee_no, d.name AS department, x.full_name AS decided_by_name`;
+  const join = `JOIN employees e ON e.id = r.employee_id LEFT JOIN departments d ON d.id = e.department_id`;
+  const rows = [
+    ...(await q(`SELECT 'leave' AS kind, r.id, r.status, r.decided_at, r.decision_note AS note, r.start_date AS date, r.end_date, r.days, r.half, t.name AS leave_type, ${common}
+      FROM leave_requests r ${join} JOIN leave_types t ON t.id = r.leave_type_id JOIN employees x ON x.id = r.decided_by
+      WHERE r.decided_at >= now() - make_interval(days => $3) AND r.status IN ('approved', 'rejected', 'cancelled') AND ${seeable}`, p)),
+    ...(await q(`SELECT 'permissions' AS kind, r.id, r.status, r.decided_at, r.decision_note AS note, r.date, r.from_min, r.to_min, ${common}
+      FROM permissions r ${join} JOIN employees x ON x.id = r.decided_by
+      WHERE r.decided_at >= now() - make_interval(days => $3) AND r.status IN ('approved', 'rejected') AND ${seeable}`, p)),
+    ...(await q(`SELECT 'corrections' AS kind, r.id, r.status, r.decided_at, r.decision_note AS note, r.date, r.requested_in, r.requested_out, ${common}
+      FROM corrections r ${join} JOIN employees x ON x.id = r.decided_by
+      WHERE r.decided_at >= now() - make_interval(days => $3) AND r.status IN ('approved', 'rejected') AND ${seeable}`, p)),
+    // Overtime keeps who decided on the day itself; when comes from the audit log.
+    ...(await q(`SELECT * FROM (SELECT 'overtime' AS kind, r.id, r.overtime_status AS status, r.overtime_note AS note, r.date, r.overtime_min, r.overtime_ok_min, ${common},
+        (SELECT max(l.created_at) FROM audit_log l WHERE l.entity = 'overtime' AND l.entity_id = r.id::text AND l.action IN ('approve', 'reject')) AS decided_at
+      FROM attendance r ${join} JOIN employees x ON x.id = r.overtime_by
+      WHERE r.overtime_status IN ('approved', 'rejected') AND r.date >= current_date - ($3 + 62) AND ${seeable}) o
+      WHERE o.decided_at >= now() - make_interval(days => $3)`, p)),
+  ];
+  rows.sort((a, b) => new Date(b.decided_at) - new Date(a.decided_at));
+  res.json(rows.slice(0, 1000));
 }));
 
 // ---------- Delegation: someone decides in an approver's place while they are away ----------
