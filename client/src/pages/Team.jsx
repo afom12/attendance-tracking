@@ -7,7 +7,6 @@ import { LOOK, vis, StatusChip, ReaderBanner } from '../status.jsx';
 // The Dashboard is the charts; this page is the detailed record: every person's four times, what each status
 // means, and the Fix button. Supervisors see their own departments (the server limits the rows).
 
-const SOURCE = { device: 'Fingerprint', phone: 'Phone, in the office', 'phone-field': 'Phone, outside', import: 'Imported' };
 // A punch that is missing on a finished day: shown in the column where the time should be.
 const MISSING = { missing_in: ['check_in', 'No check-in'], missing_out: ['check_out', 'No check-out'],
   missing_break_out: ['break_out', 'No break-out'], missing_break_in: ['break_in', 'No break-in'] };
@@ -153,14 +152,6 @@ function DayView({ user, tabs, dept, setDept }) {
     if (miss && miss[0] === field) return <span className="tag warn">{miss[1]}</span>;
     return <span className="soft">–</span>;
   };
-  const note = r => {
-    const parts = [];
-    if (r.flag && !MISSING[r.flag]) parts.push(<span key="f" className="tag warn">{FLAG_TEXT[r.flag] || 'Needs a look'}</span>);
-    if (r.manual) parts.push(<span key="m" className="tag">Set by HR</span>);
-    for (const x of r.sources || []) parts.push(<span key={x} className="src-note"><Icon name={x === 'device' ? 'finger' : x === 'import' ? 'download' : 'phone'} />{SOURCE[x] || x}</span>);
-    return parts.length ? <div className="notes">{parts}</div> : <span className="soft">–</span>;
-  };
-
   const xlsx = `/api/attendance/day.xlsx?date=${date}&department_id=${dept}`;
   return (
     <Page wide title="Daily attendance" hint={`Every employee's check-in, break and check-out times for the chosen day. ${fmtDate(date)}${isToday ? ' (today)' : ''}.`}
@@ -193,7 +184,7 @@ function DayView({ user, tabs, dept, setDept }) {
       <section className="panel reg-panel">
         {!d ? <div className="skeleton" /> : shown.length ? <div className="table-wrap flat"><table className="register">
           <thead><tr><SortTh k="name">Employee</SortTh><SortTh k="in">Check-in</SortTh><th>Break-out</th><th>Break-in</th><th>Check-out</th>
-            <th className="num">Hours worked</th><SortTh k="status">Status</SortTh><th>Note</th>{canFix && <th><span className="sr-only">Fix</span></th>}</tr></thead>
+            <th className="num">Hours worked</th><SortTh k="status">Status</SortTh>{canFix && <th><span className="sr-only">Fix</span></th>}</tr></thead>
           <tbody>{shown.map(r => { const v = vis(r, isToday); return (
             <tr key={r.employee_id} className={'row-' + v}>
               <td><Link className="who" to={`/people/${r.employee_id}`}><Avatar name={r.full_name} /><div><strong>{r.full_name}</strong><small>{[r.employee_no, r.department].filter(Boolean).join(' · ')}</small><span className="mob-st"><StatusChip status={v} /></span></div></Link></td>
@@ -204,7 +195,6 @@ function DayView({ user, tabs, dept, setDept }) {
               <td>{time(r, 'check_out')}</td>
               <td className="num">{worked(r)}</td>
               <td><StatusChip status={v} /></td>
-              <td>{note(r)}</td>
               {canFix && <td className="act">{r.employee_id !== user.id && r.status !== 'off' && <button className="quiet" onClick={() => setFix(r)}>Fix</button>}</td>}
             </tr>); })}</tbody>
         </table></div> : <Empty>{rows.length ? 'Nobody matches. Clear the search or the card filter.' : 'Nobody works here on this day.'}</Empty>}
