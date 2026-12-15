@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useLoad, usePrefs, Avatar, Chip, Icon, Empty, ErrorNote, nowMin, hours, minOf, onBreak, STATUS, FLAG_TEXT } from '../lib.jsx';
 import { SERIES, WAITING, StackedDays, Arrivals, Legend, CountUp, Donut, Sparkline, WeekdayBars } from '../charts.jsx';
 import { FixRecord } from './Team.jsx';
+import { LOOK, vis, StatusChip, ReaderBanner, readerBehind as isBehind } from '../status.jsx';
 
 // The dashboard reads top to bottom in the order HR asked for: the analytics first (today's figures, today at
 // a glance, trends, patterns), then the colour status board, then everyone's punches today, then what needs
@@ -14,22 +15,6 @@ const pct = (a, b) => b > 0 ? Math.round(a / b * 100) : null;
 const SOURCE = { device: ['finger', 'Fingerprint'], phone: ['phone', 'Phone, in the office'], 'phone-field': ['phone', 'Phone, outside'], import: ['download', 'Imported'] };
 const ALL_SERIES = [...SERIES, WAITING];
 
-// One colour language for every status on this page (row stripe, board cell, chip, donut). Each status also has
-// a short mark and its name, so colour is never the only clue.
-export const LOOK = {
-  present: { label: 'On time', mark: '✓', color: 'var(--s-present)' },
-  extra: { label: 'Extra day', mark: '+', color: 'var(--s-present)' },
-  late: { label: 'Late', mark: 'L', color: 'var(--s-late)' },
-  half_day: { label: 'Half day', mark: '½', color: 'var(--s-late)' },
-  break: { label: 'On break', mark: 'B', color: 'var(--s-break)' },
-  not_in: { label: 'Not in yet', mark: '·', color: 'var(--s-none)' },
-  absent: { label: 'Absent', mark: '✕', color: 'var(--s-absent)' },
-  leave: { label: 'On leave', mark: 'V', color: 'var(--s-leave)' },
-  holiday: { label: 'Holiday', mark: 'H', color: 'var(--s-leave)' },
-  no_data: { label: 'Waiting for reader', mark: '?', color: 'var(--s-none)' },
-  off: { label: 'Day off', mark: '', color: 'transparent' },
-};
-const vis = r => onBreak(r) ? 'break' : r.status;
 const BOARD_LEGEND = ['present', 'late', 'half_day', 'absent', 'leave', 'holiday', 'no_data', 'off'];
 
 // Table filters. "in" = arrived today (on time, late or on an extra day).
@@ -198,7 +183,7 @@ function TodayTable({ rows, date, user, shift, onChanged }) {
             <td className="num">{t(r.check_out)}</td>
             <td className="num">{worked(r)}</td>
             <td className="dl-col">{shift && <DayLine r={r} shift={shift} />}</td>
-            <td><div className="st">{v === 'break' ? <span className="status status-break">On break</span> : <Chip status={r.status} />}{r.flag && <span className="tag warn">{FLAG_TEXT[r.flag] || r.flag}</span>}</div></td>
+            <td><div className="st"><StatusChip status={v} />{r.flag && <span className="tag warn">{FLAG_TEXT[r.flag] || r.flag}</span>}</div></td>
             <td className="src">{ic && <Icon name={ic} />}{src}</td>
             {canFix && <td className="act">{r.employee_id !== user.id && r.status !== 'off' && <button className="quiet" onClick={() => setFix(r)}>Fix</button>}</td>}
           </tr>); })}</tbody>
@@ -285,7 +270,7 @@ export default function Dashboard({ user }) {
   const otherFlags = w.exceptions - w.missing_in - w.missing_out;
   const series = sum('waiting') > 0 ? ALL_SERIES : SERIES;
   // The reader is behind when its last contact is more than two hours ago: the latest days are not final yet.
-  const readerBehind = d.coverage && Date.now() - new Date(d.coverage).getTime() > 2 * 3600e3;
+  const readerBehind = isBehind(d.coverage);
   const watch = [
     { n: w.missing_in, icon: 'alert', tone: 'gold', label: 'No arrival recorded', to: '/exceptions?flag=missing_in' },
     { n: w.missing_out, icon: 'alert', tone: 'gold', label: 'No departure recorded', to: '/exceptions?flag=missing_out' },
@@ -326,12 +311,7 @@ export default function Dashboard({ user }) {
         </div>
       </div>
 
-      {readerBehind && <div className="reader-banner" role="status">
-        <span className="ic"><Icon name="finger" /></span>
-        <div className="grow"><strong>The fingerprint reader last sent punches {fmtStamp(d.coverage)}.</strong>
-          <span>Punches made since then have not reached the system yet. Those days show as <em>Waiting for reader</em>, not absent, and fill in by themselves once the reader is connected again.</span></div>
-        {hr && <Link className="button quiet" to="/settings?tab=Devices">Check the reader <Icon name="arrow" /></Link>}
-      </div>}
+      <ReaderBanner coverage={d.coverage} hr={hr} />
 
       {/* 2. Today's figures, each with its last 14 days */}
       <div className="stats kpis eight">

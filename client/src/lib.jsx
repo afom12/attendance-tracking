@@ -37,7 +37,7 @@ export function useLoad(path, deps = []) {
 
 // ---------- Language, Ethiopian calendar and Ethiopian clock ----------
 const AM = {
-  'Home': 'መነሻ', 'My attendance': 'የእኔ መገኘት', 'My leave': 'የእኔ ፈቃድ', 'Team today': 'የዛሬ ቡድን',
+  'Home': 'መነሻ', 'My attendance': 'የእኔ መገኘት', 'My leave': 'የእኔ ፈቃድ', 'Team today': 'የዛሬ ቡድን', 'Daily attendance': 'የዕለት መገኘት',
   'Approvals': 'ማጽደቂያዎች', 'Exceptions': 'ልዩ ሁኔታዎች', 'Employees': 'ሠራተኞች', 'Leave calendar': 'የፈቃድ ቀን መቁጠሪያ',
   'Reports': 'ሪፖርቶች', 'Settings': 'ቅንብሮች', 'Log out': 'ውጣ', 'Log in': 'ግባ', 'Password': 'የይለፍ ቃል',
   'Employee ID or email': 'የሠራተኛ መለያ ወይም ኢሜይል', 'Present': 'ተገኝቷል', 'Late': 'ዘግይቷል', 'Absent': 'ቀሪ',

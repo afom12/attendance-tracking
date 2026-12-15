@@ -22,7 +22,7 @@ const NAV = [
     { to: '/leave', label: 'My leave', icon: 'plane', personal: true },
     { to: '/notifications', label: 'Notifications', icon: 'bell', count: 'notifications' }] },
   { group: 'Team', items: [
-    { to: '/team', label: 'Team today', icon: 'users', roles: TEAM },
+    { to: '/team', label: 'Daily attendance', icon: 'users', roles: TEAM },
     { to: '/approvals', label: 'Approvals', icon: 'check', roles: DECIDE, count: 'approvals' },
     { to: '/leave-calendar', label: 'Leave calendar', icon: 'calendar', roles: TEAM }] },
   { group: 'HR', items: [
@@ -166,7 +166,7 @@ export default function App() {
           <Route path="/notifications" element={<Notifications onRead={loadCounts} />} />
           {tracked && <Route path="/attendance" element={<MyAttendance />} />}
           {tracked && <Route path="/leave" element={<MyLeave />} />}
-          {can('/team') && <Route path="/team" element={<TeamToday />} />}
+          {can('/team') && <Route path="/team" element={<TeamToday user={user} />} />}
           {can('/team') && <Route path="/people/:id" element={<Person />} />}
           {can('/approvals') && <Route path="/approvals" element={<Approvals user={user} onDone={loadCounts} />} />}
           {can('/exceptions') && <Route path="/exceptions" element={<Exceptions user={user} />} />}

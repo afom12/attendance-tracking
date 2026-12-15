@@ -113,3 +113,7 @@
 - Verified: server 661/664 (3 known date-dependent smoke leave checks fail 15-31 Dec, unrelated), new dashboard.js 17/17, client build, browser 3 roles x 4 widths x 2 themes, real-data accuracy 3 people x 12 days 0 mismatches.
 - smoke.js leave week kept inside the current year (separate commit); after it all 664 server checks pass.
 - Known: reader still unreachable (USB adapter unplugged).
+
+## 15 Dec 2026 — Daily attendance register (was Team today), committed
+- HR register of one day: summary cards that filter, four times + hours + status + note + Fix per person, legend and explanation, reader banner, week view in coloured squares, Excel export (new GET /attendance/day.xlsx, audited) and GET /attendance/day.
+- Verified: server 681/681, client build, browser 107/107 (3 roles x 4 widths x 2 themes + interactions), Dashboard layouts re-checked.

@@ -1270,13 +1270,63 @@ api.get('/attendance/week', allow('supervisor', 'hr', 'admin', 'management'), wr
   while (new Date(start + 'T00:00:00Z').getUTCDay() !== 1) start = addDays(start, -1);   // back to Monday
   const end = addDays(start, 6);
   const people = await q(`SELECT e.id, e.full_name, e.employee_no, d.name AS department FROM employees e LEFT JOIN departments d ON d.id = e.department_id
-    WHERE e.active AND e.track_attendance AND ($1::int[] IS NULL OR e.department_id = ANY($1)) ORDER BY d.name NULLS LAST, e.full_name`, [depts]);
-  const rows = await q(`SELECT employee_id, date, status, worked_min, late_min, flag, check_in, check_out FROM attendance
+    WHERE e.active AND e.track_attendance AND ($1::int[] IS NULL OR e.department_id = ANY($1)) AND ($2::int IS NULL OR e.department_id = $2)
+    ORDER BY d.name NULLS LAST, e.full_name`, [depts, +req.query.department_id || null]);
+  const rows = await q(`SELECT employee_id, date, status, worked_min, late_min, long_break_min, flag, manual, check_in, break_out, break_in, check_out FROM attendance
     WHERE date BETWEEN $1 AND $2 AND employee_id = ANY($3)`, [start, end, people.map(x => x.id)]);
   const byPerson = {};
   for (const r of rows) (byPerson[r.employee_id] ||= {})[r.date] = r;
   res.json({ start, end, days: Array.from({ length: 7 }, (_, i) => addDays(start, i)),
     people: people.map(x => ({ ...x, cells: byPerson[x.id] || {} })) });
+}));
+
+// ---------- Daily attendance: HR's register of one day (page "Daily attendance", Team.jsx) ----------
+// Everyone who worked here on that day (active, or leaving on/after it), with the day's four times, hours,
+// status, the open exception and how the punches arrived. Supervisors see their own departments only.
+async function dayRegister(user, query) {
+  const date = isDate(query.date) ? query.date : today();
+  const dept = +query.department_id || null;
+  const rows = await q(`SELECT e.id AS employee_id, e.employee_no, e.full_name, e.department_id, d.name AS department,
+      a.id, a.check_in, a.break_out, a.break_in, a.check_out, a.worked_min, a.late_min, a.long_break_min,
+      COALESCE(a.status, 'off') AS status, a.flag, COALESCE(a.manual, false) AS manual,
+      (SELECT array_agg(DISTINCT pu.source) FROM punches pu WHERE pu.employee_id = e.id AND pu.punched_at >= $4 AND pu.punched_at < $5) AS sources
+    FROM employees e LEFT JOIN departments d ON d.id = e.department_id LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = $3::date
+    WHERE e.track_attendance AND (e.active OR e.left_on >= $3::date) AND (e.hire_date IS NULL OR e.hire_date <= $3::date)
+      AND ($1::int[] IS NULL OR e.department_id = ANY($1)) AND ($2::int IS NULL OR e.department_id = $2)
+    ORDER BY e.full_name`, [await visibleDepartments(user), dept, date, toUTC(date, 0), toUTC(date, 1440)]);
+  // The working hours of that weekday (first shift), for the "late after" sentence.
+  const shift = await q1(`SELECT start_min, end_min, break_start, break_end FROM shift_days
+    ORDER BY shift_id, (weekday = $1) DESC, weekday LIMIT 1`, [weekdayOf(date)]);
+  const s = await getSettings();
+  return { date, rows, coverage: await readerCoverage(), grace_min: +s.grace_min, shift };
+}
+api.get('/attendance/day', REPORT, wrap(async (req, res) => res.json(await dayRegister(req.user, req.query))));
+
+// The same day as an Excel file, with the columns of the page. Audited like the other exports.
+const DAY_STATUS = { present: 'On time', extra: 'Extra day', late: 'Late', half_day: 'Half day', not_in: 'Not in yet', absent: 'Absent',
+  leave: 'On leave', holiday: 'Holiday', off: 'Day off', no_data: 'Waiting for reader' };
+const SOURCE_TEXT = { device: 'Fingerprint', phone: 'Phone, in the office', 'phone-field': 'Phone, outside', import: 'Imported' };
+api.get('/attendance/day.xlsx', REPORT, wrap(async (req, res) => {
+  const { date, rows } = await dayRegister(req.user, req.query);
+  const time = ts => ts ? local(new Date(ts)).min : null;
+  const hhmm = m => m == null ? '' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet(`Attendance ${date}`);
+  ws.columns = [['Employee ID', 'no', 13], ['Name', 'name', 28], ['Department', 'dept', 20], ['Check-in', 'in', 10], ['Late (min)', 'late', 10],
+    ['Break-out', 'bo', 10], ['Break-in', 'bi', 10], ['Break over (min)', 'over', 15], ['Check-out', 'out', 10], ['Hours worked', 'hours', 13],
+    ['Status', 'status', 18], ['Note', 'note', 44]].map(([header, key, width]) => ({ header, key, width }));
+  ws.getRow(1).font = { bold: true };
+  for (const r of rows) {
+    const onBreak = r.break_out && !r.break_in && !r.check_out;
+    const note = [r.flag && (KINDS[r.flag]?.label || r.flag), r.manual && 'Set by HR', ...(r.sources || []).map(x => SOURCE_TEXT[x] || x)].filter(Boolean).join(' · ');
+    ws.addRow({ no: r.employee_no, name: r.full_name, dept: r.department || '', in: hhmm(time(r.check_in)), late: r.late_min || '', bo: hhmm(time(r.break_out)),
+      bi: hhmm(time(r.break_in)), over: r.long_break_min || '', out: hhmm(time(r.check_out)), hours: r.worked_min ? Math.round(r.worked_min / 6) / 10 : '',
+      status: onBreak && date === today() ? 'On break' : DAY_STATUS[r.status] || r.status, note });
+  }
+  ws.addRow([]); ws.addRow([`Day: ${date}. Times are East Africa Time. Generated ${local(new Date()).date} ${hhmm(local(new Date()).min)}.`]);
+  await audit(req.user, 'export', 'report', null, null, { report: 'daily-attendance', format: 'xlsx', date, department_id: +req.query.department_id || null, people: rows.length });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="daily-attendance_${date}.xlsx"`);
+  await wb.xlsx.write(res); res.end();
 }));
 
 // Small numbers shown beside the menu items, so people see at a glance where work is waiting.

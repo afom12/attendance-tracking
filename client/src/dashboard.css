@@ -222,16 +222,16 @@ td.cell { min-width: 4.6rem; }
 .filters button.on { background: var(--brand-wash); border-color: var(--brand); color: var(--brand); }
 .filters button.on b { color: var(--brand); }
 
-.today-table td { vertical-align: middle; }
-.today-table .who { display: flex; align-items: center; gap: .65rem; }
-.today-table .who .avatar { width: 2rem; height: 2rem; font-size: .72rem; flex: none; }
-.today-table .who strong { display: block; font-weight: 620; }
-.today-table .who small { color: var(--soft); }
-.today-table .st { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
-.today-table .src { color: var(--soft); white-space: nowrap; }
-.today-table .src svg.i { width: .85rem; height: .85rem; margin-right: .3rem; vertical-align: -.1rem; }
-.today-table .late { color: var(--gold); font-weight: 600; }
-.today-table .act { text-align: right; }
+:is(.today-table, .register) td { vertical-align: middle; }
+:is(.today-table, .register) .who { display: flex; align-items: center; gap: .65rem; }
+:is(.today-table, .register) .who .avatar { width: 2rem; height: 2rem; font-size: .72rem; flex: none; }
+:is(.today-table, .register) .who strong { display: block; font-weight: 620; }
+:is(.today-table, .register) .who small { color: var(--soft); }
+:is(.today-table, .register) .st { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
+:is(.today-table, .register) .src { color: var(--soft); white-space: nowrap; }
+:is(.today-table, .register) .src svg.i { width: .85rem; height: .85rem; margin-right: .3rem; vertical-align: -.1rem; }
+:is(.today-table, .register) .late { color: var(--gold); font-weight: 600; }
+:is(.today-table, .register) .act { text-align: right; }
 .pager { display: flex; justify-content: flex-end; align-items: center; gap: .5rem; margin-top: .9rem; }
 .pager .soft { margin-right: auto; font-size: .88rem; }
 
@@ -264,8 +264,8 @@ td.cell { min-width: 4.6rem; }
 .feed-link:hover, .feed-link:focus-visible { background: var(--hover, rgba(127, 127, 127, .08)); }
 .feed-search { width: 100%; margin-bottom: .6rem; }
 .feed-foot { display: flex; align-items: center; justify-content: space-between; margin: .6rem 0 0; }
-.today-table a.who, .leaders a { color: inherit; text-decoration: none; }
-.today-table a.who:hover strong, .leaders a:hover strong { text-decoration: underline; }
+:is(.today-table, .register) a.who, .leaders a { color: inherit; text-decoration: none; }
+:is(.today-table, .register) a.who:hover strong, .leaders a:hover strong { text-decoration: underline; }
 
 /* One person's page */
 .person-head { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
@@ -448,15 +448,15 @@ td.cell { min-width: 4.6rem; }
 .breakdown i.hatched, .legend i.hatched { background-color: var(--s-none) !important; }
 
 /* Today's punches: a colour stripe per row, coloured times, the day on a time line */
-.today-table tbody tr { box-shadow: inset 4px 0 0 var(--row, transparent); }
-.today-table tr.row-present, .today-table tr.row-extra { --row: var(--s-present); }
-.today-table tr.row-late, .today-table tr.row-half_day { --row: var(--s-late); }
-.today-table tr.row-break { --row: var(--s-break); }
-.today-table tr.row-absent { --row: var(--s-absent); background: color-mix(in srgb, var(--red-wash) 45%, transparent); }
-.today-table tr.row-leave, .today-table tr.row-holiday { --row: var(--s-leave); }
-.today-table tr.row-not_in, .today-table tr.row-no_data { --row: var(--s-none); }
-.today-table .tm { font-variant-numeric: tabular-nums; font-weight: 600; }
-.today-table .tm.is-ok { color: var(--brand); } .today-table .tm.is-late { color: var(--gold); } .today-table .tm.is-break { color: var(--soft); }
+:is(.today-table, .register) tbody tr { box-shadow: inset 4px 0 0 var(--row, transparent); }
+:is(.today-table, .register) tr.row-present, :is(.today-table, .register) tr.row-extra { --row: var(--s-present); }
+:is(.today-table, .register) tr.row-late, :is(.today-table, .register) tr.row-half_day { --row: var(--s-late); }
+:is(.today-table, .register) tr.row-break { --row: var(--s-break); }
+:is(.today-table, .register) tr.row-absent { --row: var(--s-absent); background: color-mix(in srgb, var(--red-wash) 45%, transparent); }
+:is(.today-table, .register) tr.row-leave, :is(.today-table, .register) tr.row-holiday { --row: var(--s-leave); }
+:is(.today-table, .register) tr.row-not_in, :is(.today-table, .register) tr.row-no_data { --row: var(--s-none); }
+:is(.today-table, .register) .tm { font-variant-numeric: tabular-nums; font-weight: 600; }
+:is(.today-table, .register) .tm.is-ok { color: var(--brand); } :is(.today-table, .register) .tm.is-late { color: var(--gold); } :is(.today-table, .register) .tm.is-break { color: var(--soft); }
 .tag.brk, .status-break { color: var(--brand); background: color-mix(in srgb, var(--s-break) 35%, var(--surface)); }
 .status-break::before { background: var(--s-break); animation: pulse 1.8s infinite; }
 .status-not_in { color: var(--soft); background: var(--surface-2); } .status-not_in::before { background: var(--faint); }
@@ -522,5 +522,44 @@ a.sq:hover { transform: scale(1.18); box-shadow: var(--shadow-sm); }
 .wd-bar i { display: block; height: 100%; }
 .wd-rate { text-align: right; font: 650 1rem var(--display); font-variant-numeric: tabular-nums; }
 .wd-row:hover .wd-bar { filter: brightness(1.05); box-shadow: 0 0 0 2px var(--line-strong); }
-.today-table .who strong { white-space: nowrap; }
-.today-table .who > div { min-width: 0; }
+:is(.today-table, .register) .who strong { white-space: nowrap; }
+:is(.today-table, .register) .who > div { min-width: 0; }
+
+/* ---------- Daily attendance (Team.jsx): HR's register of one day ---------- */
+.reg-cards { margin: 0 0 1.1rem; grid-template-columns: repeat(auto-fit, minmax(12.5rem, 1fr)); }
+.reg-card { cursor: pointer; font: inherit; justify-content: flex-start; }
+.reg-card .value { font-size: 1.9rem; }
+.reg-card .sub { line-height: 1.35; }
+.reg-card .ic { background: color-mix(in srgb, var(--tone) 16%, var(--surface)); color: var(--ink); }
+.reg-card.on { border-color: var(--tone); box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone) 30%, transparent); }
+.reg-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: 0 0 .8rem; }
+.reg-tools input[type="search"] { flex: 1 1 16rem; max-width: 26rem; }
+.reg-tools .push { margin-left: auto; }
+.week-nav { display: inline-flex; align-items: center; gap: .4rem; }
+.week-nav .week-label { min-width: 11rem; text-align: center; }
+.reg-help { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; margin: 0 0 .8rem; }
+.reg-legend { margin: 0; gap: .4rem .9rem; font-size: .8rem; }
+.panel > .reg-legend { margin: 0 0 .9rem; }
+.reg-explain { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 1rem 1.2rem; margin: 0 0 1rem; }
+.reg-explain dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); gap: .55rem 1.4rem; margin: 0 0 .7rem; }
+.reg-explain dl > div { display: flex; align-items: center; gap: .7rem; }
+.reg-explain dt { flex: none; width: 9.5rem; } .reg-explain dd { margin: 0; color: var(--soft); font-size: .88rem; }
+.reg-panel { padding-top: .4rem; }
+.reg-panel .table-wrap { margin: 0 -1.35rem; }
+.register { width: 100%; }
+.register th, .register td { white-space: nowrap; }
+.register td:nth-child(8) { white-space: normal; min-width: 11rem; }
+.register .notes { display: flex; flex-wrap: wrap; gap: .3rem .6rem; align-items: center; }
+.register .src-note { color: var(--soft); font-size: .82rem; white-space: nowrap; }
+.register .src-note svg.i { width: .85rem; height: .85rem; margin-right: .25rem; vertical-align: -.1rem; }
+.th-sort { border: 0; background: none; box-shadow: none; padding: 0; min-height: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
+.th-sort span { opacity: .6; }
+.reg-foot { margin: .9rem 0 0; }
+@media (max-width: 640px) {
+  .reg-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .reg-tools .push { margin-left: 0; }
+  .reg-explain dt { width: 8rem; }
+}
+/* Phones: the status column is off to the side, so the status chip also shows under the name. */
+.register .mob-st { display: none; }
+@media (max-width: 640px) { .register .mob-st { display: block; margin-top: .3rem; } .register .mob-st .status { font-size: .74rem; } }

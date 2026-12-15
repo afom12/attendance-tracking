@@ -74,6 +74,44 @@ const s = await call('GET', '/api/dashboard/team', null, supTk);
 check('supervisor: the board shows only their department', s.status === 200 && s.board.some(b => b.employee_id === ops1.id) && !s.board.some(b => [ana.id, ben.id, cai.id].includes(b.employee_id)), s.status);
 check('supervisor: today\'s rows only their department', s.today_rows.every(r => [ops1.id, sup.id].includes(r.employee_id)), s.today_rows?.map(r => r.full_name));
 
+// ---------- Daily attendance (GET /attendance/day and its Excel export) ----------
+let day = await call('GET', `/api/attendance/day?date=${D1}`);
+const row = (dd, e) => dd.rows.find(r => r.employee_id === e.id);
+const ra = row(day, ana), rb = row(day, ben), rc = row(day, cai);
+check('day register: one row per employee, sorted by name', day.date === D1 && day.rows.length === 4 && day.rows.map(r => r.full_name).join() === [...day.rows.map(r => r.full_name)].sort().join(), day.rows?.map(r => r.full_name));
+check('day register: the four times, hours and how the punches arrived', hm(ra.check_in) === '08:30' && hm(ra.break_out) === '12:31' && hm(ra.break_in) === '13:25' && hm(ra.check_out) === '17:35'
+  && ra.worked_min > 0 && ra.sources?.join() === 'device' && ra.manual === false && ra.employee_no === 'D001' && ra.department === 'Sales', ra);
+check('day register: late with the minutes, absent with no times', ['late', 'half_day'].includes(rb.status) && rb.late_min === 55 && rc.status === 'absent' && !rc.check_in && !rc.sources, [rb, rc]);
+check('day register: the grace time and that weekday\'s shift for the "late after" sentence', day.grace_min >= 0 && day.shift?.start_min === 525, [day.grace_min, day.shift]);
+check('day register: reader coverage', new Date(day.coverage).getTime() === at(D2, '15:00').getTime(), day.coverage);
+day = await call('GET', `/api/attendance/day?date=${D2}`);
+check('day register: after the reader\'s last contact the day is waiting, not absent', row(day, cai).status === 'no_data' && row(day, ben).status === 'no_data', day.rows.map(r => r.status));
+check('day register: department filter', (await call('GET', `/api/attendance/day?date=${D1}&department_id=${ops}`)).rows.map(r => r.employee_id).join() === String(ops1.id), null);
+const sd = await call('GET', `/api/attendance/day?date=${D1}`, null, supTk);
+check('day register: a supervisor sees only their department', sd.status === 200 && sd.rows.map(r => r.employee_id).join() === String(ops1.id), sd.rows?.map(r => r.full_name));
+check('day register: a supervisor cannot widen it with another department', (await call('GET', `/api/attendance/day?date=${D1}&department_id=${sales}`, null, supTk)).rows.length === 0, null);
+const empTk = (await call('POST', '/api/auth/change-password', { current: ana.temp_password, next: ana.temp_password + '-own' },
+  (await call('POST', '/api/auth/login', { username: 'D001', password: ana.temp_password }, '')).token)).token;
+check('day register: an employee is refused', (await call('GET', `/api/attendance/day?date=${D1}`, null, empTk)).status === 403, null);
+
+const xl = await fetch(`${B}/api/attendance/day.xlsx?date=${D1}`, { headers: { authorization: 'Bearer ' + token } });
+check('Excel export downloads', xl.status === 200 && /spreadsheetml/.test(xl.headers.get('content-type')) && /daily-attendance_/.test(xl.headers.get('content-disposition')), xl.status);
+const ExcelJS = (await import('exceljs')).default, wb = new ExcelJS.Workbook();
+await wb.xlsx.load(Buffer.from(await xl.arrayBuffer()));
+const ws = wb.worksheets[0], head = ws.getRow(1).values.slice(1);
+const xrow = name => { let found = null; ws.eachRow(r => { if (r.getCell(2).value === name) found = r.values.slice(1); }); return found; };
+check('Excel: the columns of the page', head.join('|') === 'Employee ID|Name|Department|Check-in|Late (min)|Break-out|Break-in|Break over (min)|Check-out|Hours worked|Status|Note', head);
+check('Excel: times and plain status words', xrow('Ana OnTime')?.slice(3, 9).join('|').startsWith('08:30||12:31|13:25||17:35') && xrow('Ana OnTime')[10] === 'On time' && xrow('Cai Away')[10] === 'Absent' && /Fingerprint/.test(xrow('Ana OnTime')[11]), [xrow('Ana OnTime'), xrow('Cai Away')]);
+check('Excel: the export is audited', !!(await q("SELECT 1 FROM audit_log WHERE action='export' AND new_value->>'report' = 'daily-attendance' AND new_value->>'date' = $1", [D1]))[0], null);
+const sx = await fetch(`${B}/api/attendance/day.xlsx?date=${D1}`, { headers: { authorization: 'Bearer ' + supTk } });
+const wb2 = new ExcelJS.Workbook(); await wb2.xlsx.load(Buffer.from(await sx.arrayBuffer()));
+const names2 = []; wb2.worksheets[0].eachRow((r, i) => { if (i > 1 && r.getCell(2).value) names2.push(r.getCell(2).value); });
+check('Excel: a supervisor\'s export holds only their department', names2.join() === 'Olu Ops', names2);
+check('Excel: an employee is refused', (await fetch(`${B}/api/attendance/day.xlsx?date=${D1}`, { headers: { authorization: 'Bearer ' + empTk } })).status === 403, null);
+const wkv = await call('GET', `/api/attendance/week?start=${D1}&department_id=${sales}`);
+const wa = wkv.people.find(p => p.id === ana.id)?.cells[D1];
+check('week: break times for the tooltip, and the department filter', hm(wa?.break_out) === '12:31' && hm(wa.break_in) === '13:25' && wkv.people.every(p => [ana.id, ben.id, cai.id].includes(p.id)), [wa, wkv.people.map(p => p.full_name)]);
+
 console.log(failed ? `\n${failed} FAILED` : '\nAll checks passed');
 await pool.end();
 process.exit(failed ? 1 : 0);
