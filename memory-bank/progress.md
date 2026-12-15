@@ -107,8 +107,9 @@
 - Committed and pushed on reader-fetch-and-dashboard; not merged, not deployed; Neon untouched.
 - Before production: merge, deploy, confirm production devices table has only live readers, watch the first relay ticks (migration + recalc_from), check the Exceptions page with HR.
 
-## 15 Dec 2026 — Dashboard v2 (HR feedback), reviewed, NOT committed
+## 15 Dec 2026 — Dashboard v2 (HR feedback), committed caf4775, not pushed/merged
 - Analytics first, 8 KPI tiles with 14-day sparklines, reader-behind banner, status board (person x 14 days), Today's punches with separate break columns and time line, weekday pattern. API /dashboard/team: waiting, coverage, shift, board_from, board.
 - Fixed in review: .cell class clash with Team week grid, legend square size, shift weekday, sparkline window, time line alignment.
 - Verified: server 661/664 (3 known date-dependent smoke leave checks fail 15-31 Dec, unrelated), new dashboard.js 17/17, client build, browser 3 roles x 4 widths x 2 themes, real-data accuracy 3 people x 12 days 0 mismatches.
-- Known: smoke.js leave week test needs a year-end fix; reader still unreachable (USB adapter unplugged).
+- smoke.js leave week kept inside the current year (separate commit); after it all 664 server checks pass.
+- Known: reader still unreachable (USB adapter unplugged).
