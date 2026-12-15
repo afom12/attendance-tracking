@@ -172,8 +172,8 @@ function TodayTable({ rows, date, user, shift, onChanged }) {
       </div>
       {shown.length ? <div className="table-wrap flat"><table className="today-table">
         <thead><tr><th>Employee</th><th>Check-in</th><th>Break-out</th><th>Break-in</th><th>Check-out</th><th className="num">Hours</th>
-          <th className="dl-col">Day <small className="soft">{shift && `(shift shaded)`}</small></th><th>Status</th><th>Source</th>{canFix && <th><span className="sr-only">Action</span></th>}</tr></thead>
-        <tbody>{shown.slice(from, from + PAGE).map(r => { const [ic, src] = r.manual ? ['edit', 'Set by HR'] : SOURCE[r.source] || [null, '–']; const v = vis(r); return (
+          <th className="dl-col">Day <small className="soft">{shift && `(shift shaded)`}</small></th><th>Status</th>{canFix && <th><span className="sr-only">Action</span></th>}</tr></thead>
+        <tbody>{shown.slice(from, from + PAGE).map(r => { const v = vis(r); return (
           <tr key={r.employee_id} className={'row-' + v}>
             <td><Link className="who" to={`/people/${r.employee_id}`}><Avatar name={r.full_name} /><div><strong>{r.full_name}</strong><small>{r.department || r.employee_no}</small></div></Link></td>
             <td className="num">{t(r.check_in, r.late_min > 0 ? 'is-late' : 'is-ok')}{r.late_min > 0 && <small className="late"> +{r.late_min} min</small>}</td>
@@ -184,7 +184,6 @@ function TodayTable({ rows, date, user, shift, onChanged }) {
             <td className="num">{worked(r)}</td>
             <td className="dl-col">{shift && <DayLine r={r} shift={shift} />}</td>
             <td><div className="st"><StatusChip status={v} />{r.flag && <span className="tag warn">{FLAG_TEXT[r.flag] || r.flag}</span>}</div></td>
-            <td className="src">{ic && <Icon name={ic} />}{src}</td>
             {canFix && <td className="act">{r.employee_id !== user.id && r.status !== 'off' && <button className="quiet" onClick={() => setFix(r)}>Fix</button>}</td>}
           </tr>); })}</tbody>
       </table></div> : <Empty>{rows.length ? 'Nobody matches.' : 'No staff to show yet.'}</Empty>}

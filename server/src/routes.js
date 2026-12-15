@@ -1179,7 +1179,9 @@ api.get('/dashboard/team', REPORT, wrap(async (req, res) => {
   const days = [7, 30, 90].includes(+req.query.days) ? +req.query.days : 30;
   const to = today(), from = addDays(to, -(days - 1)), s = await getSettings();
   const dept = +req.query.department_id || null;
-  const scope = `e.track_attendance AND ($1::int[] IS NULL OR e.department_id = ANY($1)) AND ($2::int IS NULL OR e.department_id = $2)`;
+  // Only people who still work here (active) are shown or counted anywhere on the dashboard, past days
+  // included, so its figures always match its lists. Former staff stay in reports and on their own page.
+  const scope = `e.track_attendance AND e.active AND ($1::int[] IS NULL OR e.department_id = ANY($1)) AND ($2::int IS NULL OR e.department_id = $2)`;
   const p = [depts, dept];
 
   const trend = await q(`SELECT a.date, ${COUNTS} FROM attendance a JOIN employees e ON e.id = a.employee_id
@@ -1189,10 +1191,10 @@ api.get('/dashboard/team', REPORT, wrap(async (req, res) => {
   // Compare with the last earlier day that had anyone scheduled.
   const prevDate = (await q1(`SELECT max(a.date) AS d FROM attendance a JOIN employees e ON e.id = a.employee_id
     WHERE ${scope} AND a.date < $3 AND a.status <> 'holiday'`, [...p, to]))?.d;
-  // Staff today: people who still work here, including anyone whose last day is today (their day is still
-  // expected, so it is in today's figures). The headline count and the department table use the same rule.
-  const STAFF = (alias, n = 3) => `${alias}.track_attendance AND (${alias}.active OR ${alias}.left_on >= $${n}::date)`;
-  const employees = (await q1(`SELECT count(*)::int AS n FROM employees e WHERE ${scope} AND ${STAFF('e')}`, [...p, to])).n;
+  // Staff: people who still work here. Someone marked as left is not shown, even on their last day.
+  // The headline count and the department table use the same rule.
+  const STAFF = alias => `${alias}.track_attendance AND ${alias}.active`;
+  const employees = (await q1(`SELECT count(*)::int AS n FROM employees e WHERE ${scope}`, p)).n;
 
   // Arrival times over the period, in 5-minute steps (East Africa Time).
   const arrivals = await q(`SELECT (EXTRACT(hour FROM a.check_in AT TIME ZONE 'Africa/Addis_Ababa') * 60
@@ -1206,9 +1208,9 @@ api.get('/dashboard/team', REPORT, wrap(async (req, res) => {
   const start = shift?.start_min ?? 525;
 
   const departments = await q(`SELECT d.id, COALESCE(d.name, 'No department') AS name,
-      (SELECT count(*)::int FROM employees x WHERE ${STAFF('x', 5)} AND x.department_id IS NOT DISTINCT FROM d.id) AS people, ${COUNTS}
+      (SELECT count(*)::int FROM employees x WHERE ${STAFF('x')} AND x.department_id IS NOT DISTINCT FROM d.id) AS people, ${COUNTS}
     FROM attendance a JOIN employees e ON e.id = a.employee_id LEFT JOIN departments d ON d.id = e.department_id
-    WHERE ${scope} AND a.date BETWEEN $3 AND $4 GROUP BY d.id, d.name ORDER BY d.name NULLS LAST`, [...p, from, to, to]);
+    WHERE ${scope} AND a.date BETWEEN $3 AND $4 GROUP BY d.id, d.name ORDER BY d.name NULLS LAST`, [...p, from, to]);
   const lateLeaders = await q(`SELECT e.id, e.full_name, d.name AS department, count(*)::int AS times, COALESCE(sum(a.late_min), 0)::int AS minutes
     FROM attendance a JOIN employees e ON e.id = a.employee_id LEFT JOIN departments d ON d.id = e.department_id
     WHERE ${scope} AND e.active AND a.date BETWEEN $3 AND $4 AND a.status IN ${LATE}

@@ -112,6 +112,17 @@ const wkv = await call('GET', `/api/attendance/week?start=${D1}&department_id=${
 const wa = wkv.people.find(p => p.id === ana.id)?.cells[D1];
 check('week: break times for the tooltip, and the department filter', hm(wa?.break_out) === '12:31' && hm(wa.break_in) === '13:25' && wkv.people.every(p => [ana.id, ben.id, cai.id].includes(p.id)), [wa, wkv.people.map(p => p.full_name)]);
 
+// Someone marked as no longer working here is not on the dashboard, even when today is their last day.
+const before = await call('GET', '/api/dashboard/team');
+const lea = await mk('D009', 'Lea Leaver', '909', sales);
+await push([['909', D1, '08:40'], ['909', D1, '17:30']]);
+const withLea = await call('GET', '/api/dashboard/team');
+check('a new active employee is counted and listed', withLea.employees === before.employees + 1 && withLea.today_rows.some(r => r.employee_id === lea.id), [before.employees, withLea.employees]);
+const left = await call('POST', `/api/employees/${lea.id}/status`, { active: false, reason: 'Resigned', date: today });
+const after = await call('GET', '/api/dashboard/team');
+check('someone who left today is not counted or listed on the dashboard', left.ok && after.employees === before.employees
+  && !after.today_rows.some(r => r.employee_id === lea.id) && !after.board.some(b => b.employee_id === lea.id), [left, after.employees]);
+
 console.log(failed ? `\n${failed} FAILED` : '\nAll checks passed');
 await pool.end();
 process.exit(failed ? 1 : 0);
