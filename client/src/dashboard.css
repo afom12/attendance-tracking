@@ -548,10 +548,6 @@ a.sq:hover { transform: scale(1.18); box-shadow: var(--shadow-sm); }
 .reg-panel .table-wrap { margin: 0 -1.35rem; }
 .register { width: 100%; }
 .register th, .register td { white-space: nowrap; }
-.register td:nth-child(8) { white-space: normal; min-width: 11rem; }
-.register .notes { display: flex; flex-wrap: wrap; gap: .3rem .6rem; align-items: center; }
-.register .src-note { color: var(--soft); font-size: .82rem; white-space: nowrap; }
-.register .src-note svg.i { width: .85rem; height: .85rem; margin-right: .25rem; vertical-align: -.1rem; }
 .th-sort { border: 0; background: none; box-shadow: none; padding: 0; min-height: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
 .th-sort span { opacity: .6; }
 .reg-foot { margin: .9rem 0 0; }
