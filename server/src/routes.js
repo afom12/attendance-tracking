@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { q, q1, getSettings, DEFAULT_SETTINGS, BOOLEAN_SETTINGS, HOUR_SETTINGS } from './db.js';
 import { auth, allow, wrap, fail, sign, isHr, canSee, visibleDepartments, audit, notify,
-         local, toUTC, today, addDays, addMonths, daysBetween, hhmmToMin, isDate, parseLocal } from './util.js';
+         local, toUTC, today, addDays, addMonths, daysBetween, hhmmToMin, isDate, parseLocal, weekdayOf } from './util.js';
 import { processDay, processRange, ingestPunches, computeRecord, breaksBetween, scheduleFor, countLeaveDays, getBalance, dayContext, overtimeFields } from './engine.js';
 import { ethiopianHolidays, ANNOUNCED } from './holidays.js';
 import { ABSENT_STREAK } from './alerts.js';
@@ -12,7 +12,7 @@ import { approversOf, canDecide, NO_APPROVER } from './approvals.js';
 import { receive, receiveHik, contact, devicesHealth, localIp, probe, recordReach, sealSecret, pullReader, readerPeople } from './devices.js';
 import { backupStatus, backupNow, verifyNow } from './backup.js';
 import { monthReport, STATUS_FILTERS, isMonth } from './monthReport.js';
-import { KINDS, settleCorrected, reviewException, acceptException } from './exceptions.js';
+import { KINDS, settleCorrected, reviewException, acceptException, readerCoverage } from './exceptions.js';
 import { exceptionFilter, listExceptions, exceptionSummary, dayDetails } from './exceptionViews.js';
 import { monthWorkbook, personPdf, summaryPdf, monthTitle } from './monthExport.js';
 import { loginLimiter, passwordLimiter, refuseDevice, setSessionCookie, clearSessionCookie, cleanBody, idParam } from './security.js';
@@ -1168,7 +1168,8 @@ api.get('/reports/leave.xlsx', REPORT, wrap(async (req, res) => {
 const ARRIVED = "('present','late','half_day','extra')", LATE = "('late','half_day')";
 const COUNTS = `count(*) FILTER (WHERE a.status IN ('present','extra'))::int AS present,
   count(*) FILTER (WHERE a.status IN ${LATE})::int AS late, count(*) FILTER (WHERE a.status = 'leave')::int AS leave,
-  count(*) FILTER (WHERE a.status = 'absent')::int AS absent, count(*) FILTER (WHERE a.status = 'not_in')::int AS not_in`;
+  count(*) FILTER (WHERE a.status = 'absent')::int AS absent, count(*) FILTER (WHERE a.status = 'not_in')::int AS not_in,
+  count(*) FILTER (WHERE a.status = 'no_data')::int AS waiting`;
 api.get('/dashboard/team', REPORT, wrap(async (req, res) => {
   const depts = await visibleDepartments(req.user);
   const days = [7, 30, 90].includes(+req.query.days) ? +req.query.days : 30;
@@ -1195,7 +1196,10 @@ api.get('/dashboard/team', REPORT, wrap(async (req, res) => {
     FROM attendance a JOIN employees e ON e.id = a.employee_id
     WHERE ${scope} AND a.date BETWEEN $3 AND $4 AND a.check_in IS NOT NULL AND a.status IN ${ARRIVED}
     GROUP BY 1 ORDER BY 1`, [...p, from, to]);
-  const start = (await q1('SELECT start_min FROM shift_days ORDER BY shift_id, weekday LIMIT 1'))?.start_min ?? 525;
+  // Today's hours of the first shift (header and the day time line); another day of it when today is off.
+  const shift = await q1(`SELECT start_min, end_min, break_start, break_end FROM shift_days
+    ORDER BY shift_id, (weekday = $1) DESC, weekday LIMIT 1`, [weekdayOf(to)]);
+  const start = shift?.start_min ?? 525;
 
   const departments = await q(`SELECT d.id, COALESCE(d.name, 'No department') AS name,
       (SELECT count(*)::int FROM employees x WHERE ${STAFF('x', 5)} AND x.department_id IS NOT DISTINCT FROM d.id) AS people, ${COUNTS}
@@ -1248,7 +1252,14 @@ api.get('/dashboard/team', REPORT, wrap(async (req, res) => {
         problem: d.state === 'offline' ? d.state_text : d.last_pull_error ? 'Fetching punches is failing' : null }))
     : [];
   watch.devices = devices.filter(x => x.problem).length;
-  res.json({ from, to, days, employees, today: await day(to), previous: prevDate ? { date: prevDate, ...(await day(prevDate)) } : null,
+  // Status board: each person's status on the last 14 days, so HR sees patterns at a glance (colour per status).
+  const boardFrom = addDays(to, -13);
+  const board = await q(`SELECT a.employee_id, a.date, a.status, a.flag, a.late_min, a.check_in, a.check_out, a.break_out, a.break_in, a.worked_min
+    FROM attendance a JOIN employees e ON e.id = a.employee_id
+    WHERE ${scope} AND ${STAFF('e')} AND a.date BETWEEN $4 AND $3`, [...p, to, boardFrom]);
+  const coverage = await readerCoverage();
+  res.json({ from, to, days, employees, today: await day(to), coverage, board_from: boardFrom, board,
+    shift: { start_min: start, end_min: shift?.end_min ?? 1050, break_start: shift?.break_start ?? null, break_end: shift?.break_end ?? null }, previous: prevDate ? { date: prevDate, ...(await day(prevDate)) } : null,
     trend, arrivals, shift_start: start, grace_min: +s.grace_min, departments, late_leaders: lateLeaders, recent, watch, devices, today_rows: todayRows, compare });
 }));
 

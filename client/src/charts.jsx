@@ -8,6 +8,10 @@ export const SERIES = [
   { key: 'leave', label: 'On leave', color: 'var(--s-leave)' },
   { key: 'absent', label: 'Absent', color: 'var(--s-absent)' },
 ];
+// Days whose reader punches have not arrived yet: neither present nor absent. Drawn hatched grey.
+export const WAITING = { key: 'waiting', label: 'Waiting for reader', color: 'url(#hatch-waiting)', swatch: 'var(--s-none)' };
+const HatchDefs = () => <defs><pattern id="hatch-waiting" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+  <rect width="6" height="6" style={{ fill: 'var(--surface-2)' }} /><line x1="0" y1="0" x2="0" y2="6" style={{ stroke: 'var(--s-none)' }} strokeWidth="3" /></pattern></defs>;
 
 // Width of the element, kept current as the layout changes.
 function useWidth() {
@@ -42,7 +46,7 @@ const topRounded = (x, y, w, h, r) => {
 };
 
 export function Legend({ items }) {
-  return <div className="legend">{items.map(i => <span key={i.label}><i style={{ background: i.color }} />{i.label}{i.value != null && <b>{i.value}</b>}</span>)}</div>;
+  return <div className="legend">{items.map(i => <span key={i.label}><i className={i.key === 'waiting' ? 'hatched' : ''} style={{ background: i.swatch || i.color }} />{i.label}{i.value != null && <b>{i.value}</b>}</span>)}</div>;
 }
 
 // Days side by side, each split into on time / late / on leave / absent.
@@ -60,6 +64,7 @@ export function StackedDays({ data, series = SERIES, height = 240, fmtLabel, fmt
   return (
     <div className="chart" ref={el => { ref.current = el; tip.box.current = el; }} onMouseLeave={() => { tip.hide(); setHover(null); }}>
       {width > 0 && <svg width={width} height={height} role="img" aria-label="Attendance per day">
+        <HatchDefs />
         {[0, .25, .5, .75, 1].map(f => <g key={f}>
           <line x1={pad.l} x2={width - pad.r} y1={y(max * f)} y2={y(max * f)} className={f ? 'grid' : 'axis'} />
           <text x={pad.l - 8} y={y(max * f) + 4} className="tick" textAnchor="end">{Math.round(max * f)}</text></g>)}
@@ -77,7 +82,7 @@ export function StackedDays({ data, series = SERIES, height = 240, fmtLabel, fmt
             })}
             {i % every === 0 && <text x={cx} y={height - 8} className="tick" textAnchor="middle">{fmtLabel(d.date)}</text>}
             <rect x={cx - step / 2} y={pad.t} width={step} height={ih} fill="transparent"
-              onMouseMove={e => { setHover(i); tip.show(e, <><strong>{fmtFull(d.date)}</strong>{series.map(s => <span key={s.key}><i style={{ background: s.color }} />{s.label}<b>{d[s.key] || 0}</b></span>)}</>); }} />
+              onMouseMove={e => { setHover(i); tip.show(e, <><strong>{fmtFull(d.date)}</strong>{series.map(s => <span key={s.key}><i style={{ background: s.swatch || s.color }} />{s.label}<b>{d[s.key] || 0}</b></span>)}</>); }} />
           </g>;
         })}
       </svg>}
@@ -154,4 +159,42 @@ export function CountUp({ value, decimals = 0 }) {
     return () => cancelAnimationFrame(raf);
   }, [value]);
   return typeof value === 'number' ? v.toFixed(decimals) : value;
+}
+
+// A small trend line for a headline number: the last values, the newest dot marked. No axes; the tile carries the label.
+export function Sparkline({ values, color = 'var(--tone, var(--brand))', width = 120, height = 26 }) {
+  if (!values || values.length < 2) return null;
+  const max = Math.max(1, ...values), min = Math.min(0, ...values), span = max - min || 1;
+  const x = i => i * width / (values.length - 1), y = v => height - 2 - (v - min) / span * (height - 4);
+  const line = values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  const area = `${line}L${width},${height}L0,${height}Z`;
+  return <svg className="spark" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden="true">
+    <path d={area} style={{ fill: color, opacity: .12 }} />
+    <path d={line} style={{ stroke: color }} fill="none" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+  </svg>;
+}
+
+// Each weekday as a 100% bar split into on time / late / on leave / absent, with the attendance rate beside it.
+// Shows which days people tend to come late or stay away.
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export function WeekdayBars({ data, series = SERIES }) {
+  const tip = useTip();
+  const rows = WEEKDAYS.map((name, wd) => {
+    const days = data.filter(d => new Date(d.date + 'T00:00:00Z').getUTCDay() === wd);
+    const sums = Object.fromEntries(series.map(s => [s.key, days.reduce((n, d) => n + (d[s.key] || 0), 0)]));
+    const total = series.reduce((n, s) => n + sums[s.key], 0);
+    const expected = sums.present + sums.late + sums.absent;
+    return { name, days: days.length, sums, total, rate: expected ? Math.round((sums.present + sums.late) / expected * 100) : null };
+  }).filter(r => r.total > 0);
+  if (!rows.length) return null;
+  return <div className="weekday-bars" ref={tip.box} onMouseLeave={tip.hide}>
+    {rows.map(r => <div className="wd-row" key={r.name}
+      onMouseMove={e => tip.show(e, <><strong>{r.name} · {r.days} {r.days === 1 ? 'day' : 'days'}</strong>{series.map(s => <span key={s.key}><i style={{ background: s.swatch || s.color }} />{s.label}<b>{r.sums[s.key]}</b></span>)}</>)}>
+      <span className="wd-name">{r.name}</span>
+      <span className="wd-bar">{series.filter(s => r.sums[s.key] > 0).map(s =>
+        <i key={s.key} className={s.key === 'waiting' ? 'hatched' : ''} style={{ width: `${r.sums[s.key] / r.total * 100}%`, background: s.swatch || s.color }} />)}</span>
+      <b className="wd-rate">{r.rate ?? '–'}{r.rate != null && '%'}</b>
+    </div>)}
+    {tip.el}
+  </div>;
 }
