@@ -210,6 +210,46 @@ try {
       }
     }
   }
+
+  // ---- Dashboard, Daily attendance and Approvals (supervisor, HR, admin and management accounts) ----
+  await s.page.setViewportSize({ width: 1280, height: 800 });
+  await s.page.goto(URL0 + '/');
+  const hasDashboard = await s.page.locator('.dash-grid').waitFor({ timeout: 20000 }).then(() => true, () => false);
+  if (!hasDashboard) console.log('SKIP  Dashboard checks: this account opens a different home page');
+  else check('Dashboard opens with its figures and the colour status board', await s.page.locator('.dash-grid').isVisible()
+    && await s.page.locator('table.board, .board-wrap + .empty, .empty').first().waitFor({ timeout: 15000 }).then(() => true, () => false));
+
+  await s.page.goto(URL0 + '/team');
+  const hasRegister = await s.page.locator('.reg-tools').first().waitFor({ timeout: 20000 }).then(() => true, () => false);
+  if (!hasRegister) console.log('SKIP  Daily attendance checks: this account cannot open the page');
+  else {
+    check('Daily attendance opens with the menu name and the Day / This week tabs',
+      (await s.page.locator('nav.side-nav').innerText()).includes('Daily attendance')
+      && (await s.page.locator('.tabs [role=tab]').allInnerTexts()).filter(t => /^(Day|This week)/.test(t)).length === 2);
+    const listed = await s.page.locator('table.register, .empty').first().waitFor({ timeout: 15000 }).then(() => true, () => false);
+    check('the day\'s register (or an empty-day note) is shown', listed);
+    const before = new Set(readdirSync(DOWNLOADS));
+    await s.page.locator('a.button', { hasText: 'Export to Excel' }).click();
+    const f = await waitFile(before, /^daily-attendance_.*\.xlsx$/);
+    if (f) made.push(path.join(DOWNLOADS, f));
+    const head = f ? readFileSync(path.join(DOWNLOADS, f)).subarray(0, 2).toString('latin1') : '';
+    check('Daily attendance Excel export saved in Downloads', !!f && head === 'PK', f || 'no file');
+    check('the app stays on Daily attendance after the download', s.page.url().startsWith(URL0 + '/team'));
+    await s.page.locator('.tabs [role=tab]', { hasText: 'This week' }).click();
+    check('This week shows the week grid', await s.page.locator('table.board, .empty').first().waitFor({ timeout: 15000 }).then(() => true, () => false));
+  }
+
+  await s.page.goto(URL0 + '/approvals');
+  const hasApprovals = await s.page.locator('.appr-cards').waitFor({ timeout: 20000 }).then(() => true, () => false);
+  if (!hasApprovals) console.log('SKIP  Approvals checks: this account cannot open the page');
+  else {
+    check('Approvals opens with a card per type and the Waiting / Decided tabs',
+      await s.page.locator('.appr-cards > *').count() >= 5
+      && (await s.page.locator('.tabs [role=tab]').allInnerTexts()).filter(t => /^(Waiting|Decided)/.test(t)).length === 2);
+    check('the waiting list (or a nothing-waiting note) is shown', await s.page.locator('ul.appr, .empty').first().waitFor({ timeout: 15000 }).then(() => true, () => false));
+    await s.page.locator('.tabs [role=tab]', { hasText: 'Decided' }).click();
+    check('the Decided tab shows past decisions (or a none-yet note)', await s.page.locator('table.decided, .empty').first().waitFor({ timeout: 15000 }).then(() => true, () => false));
+  }
   await s.close();
 
   // ---- Session survives closing and reopening ----
@@ -278,9 +318,10 @@ try {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(400, 300));
     const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize());
     check('the window cannot be made smaller than 960 x 620', size[0] >= 960 && size[1] >= 620, size.join(' x '));
-    for (const page of ['/exceptions', '/reports']) {
+    const READY = { '/exceptions': '.exc-cats, .empty', '/reports': '.report-tabs', '/': '.dash-grid, .empty', '/team': 'table.register, .empty', '/approvals': '.appr-cards' };
+    for (const page of Object.keys(READY)) {
       await w.goto(URL0 + page);
-      await w.locator(page === '/exceptions' ? '.exc-cats, .empty' : '.report-tabs').first().waitFor({ timeout: 20000 }).catch(() => {});
+      await w.locator(READY[page]).first().waitFor({ timeout: 20000 }).catch(() => {});
       await sleep(800);
       const over = await w.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       check(`${page} at the smallest window: no sideways scrolling of the page`, over <= 1, `${over}px`);

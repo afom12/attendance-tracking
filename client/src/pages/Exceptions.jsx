@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, useLoad, usePrefs, Page, Drawer, ErrorNote, Empty, useAction, todayISO, minToHHMM, hours, Chip } from '../lib.jsx';
+import { api, useLoad, usePrefs, Page, Drawer, ErrorNote, Empty, useAction, todayISO, minToHHMM, hours, Chip, fold } from '../lib.jsx';
 import { FixRecord } from './Team.jsx';
 
 // Exceptions: attendance days that need HR's attention, one row per problem.
@@ -219,9 +219,9 @@ export function Exceptions({ user }) {
 
   const depts = useMemo(() => [...new Map((rows || []).filter(r => r.department_id).map(r => [r.department_id, r.department])).entries()].sort((a, b) => a[1].localeCompare(b[1])), [rows]);
   const filtered = useMemo(() => {
-    const s = search.trim().toLowerCase();
+    const s = fold(search);
     let list = (rows || []).filter(r =>
-      (!s || r.full_name.toLowerCase().includes(s) || String(r.employee_no).toLowerCase().includes(s)) &&
+      (!s || fold(r.full_name).includes(s) || String(r.employee_no).toLowerCase().includes(s)) &&
       (!kind || r.kind === kind) &&
       (!category || (category === 'other' ? !NEEDS_TIME.includes(r.kind) : r.category === category)) &&
       (!dept || String(r.department_id) === dept) &&

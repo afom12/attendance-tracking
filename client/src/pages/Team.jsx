@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, useLoad, usePrefs, Page, Modal, Avatar, Field, ErrorNote, Empty, useAction, todayISO, Tabs, Icon, FLAG_TEXT, hours, minOf, nowMin, onBreak } from '../lib.jsx';
+import { api, useLoad, usePrefs, Page, Modal, Avatar, Field, ErrorNote, Empty, useAction, todayISO, Tabs, Icon, FLAG_TEXT, hours, minOf, nowMin, onBreak, fold } from '../lib.jsx';
 import { LOOK, vis, StatusChip, ReaderBanner } from '../status.jsx';
 
 // ---------- Daily attendance: HR's register of one day, and the week as coloured squares ----------
@@ -31,7 +31,7 @@ export function DeptSelect({ user, value, onChange }) {
   return <select value={value} onChange={e => onChange(e.target.value)} aria-label="Department">
     <option value="">All departments</option>{depts.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select>;
 }
-const match = (s, ...fields) => !s || fields.some(f => String(f ?? '').toLowerCase().includes(s));
+const match = (s, ...fields) => !s || fields.some(f => fold(f).includes(s));
 
 // Seven days, one row per person, in the Dashboard's coloured squares: patterns (late every Monday) jump out.
 const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -41,7 +41,7 @@ function WeekGrid({ user, dept, setDept }) {
   const [data] = useLoad(`/attendance/week?start=${start}&department_id=${dept}`);
   const [find, setFind] = useState('');
   const shift = n => { const d = new Date(Date.parse((data?.start || start) + 'T00:00:00Z') + n * 7 * 864e5); setStart(d.toISOString().slice(0, 10)); };
-  const s = find.trim().toLowerCase();
+  const s = fold(find);
   const people = data?.people.filter(p => match(s, p.full_name, p.employee_no, p.department));
   const tip = (p, date, c) => {
     if (!c) return `${p.full_name} · ${fmtDate(date)} · Nothing recorded`;
@@ -129,7 +129,7 @@ function DayView({ user, tabs, dept, setDept }) {
   ];
   const test = CARDS.find(c => c[0] === only)?.[2];
   const counts = Object.fromEntries(CARDS.map(([k, , f]) => [k, rows.filter(f).length]));
-  const s = find.trim().toLowerCase();
+  const s = fold(find);
   const shown = useMemo(() => {
     const list = rows.filter(r => (!test || test(r)) && match(s, r.full_name, r.employee_no, r.department));
     const [key, dir] = sort;

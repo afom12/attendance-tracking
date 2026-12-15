@@ -121,3 +121,8 @@
 ## 15 Dec 2026 — Approvals page for HR, committed
 - Counts per type, oldest first with waiting age, filters, context to decide on the page, bulk approve/reject checked per item on the server, Decided tab (90 days, read only). New GET /approvals, POST /approvals/bulk, GET /approvals/decided.
 - Verified: server 723/723 (new approvals.js 42), client build, browser 36 layout + 29 interaction checks.
+
+## 15 Dec 2026 — Desktop check for the new pages, HR install guide, committed
+- desktop-test.mjs covers Dashboard, Daily attendance (Excel, week) and Approvals (Waiting/Decided), smallest window and print. HR 52/52, supervisor 46/46 against a throwaway copy.
+- Fixed: name searches ignored names stored with double spaces (lib.jsx fold(), 5 pages).
+- desktop/HR-INSTALL.md written. No app rebuild needed (the app loads the hosted site).

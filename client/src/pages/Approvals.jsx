@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, useLoad, usePrefs, Page, Modal, Avatar, ErrorNote, Empty, useAction, Tabs, Icon, hours, FLAG_TEXT } from '../lib.jsx';
+import { api, useLoad, usePrefs, Page, Modal, Avatar, ErrorNote, Empty, useAction, Tabs, Icon, hours, FLAG_TEXT, fold } from '../lib.jsx';
 import { StatusChip } from '../status.jsx';
 import { Documents, StandIn } from './Hr.jsx';
 import { DeptSelect } from './Team.jsx';
@@ -18,7 +18,7 @@ const KINDS = {
 };
 const keyOf = x => `${x.kind}:${x.id}`;
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
-const match = (s, ...fields) => !s || fields.some(f => String(f ?? '').toLowerCase().includes(s));
+const match = (s, ...fields) => !s || fields.some(f => fold(f).includes(s));
 
 function KindTag({ kind }) {
   return <span className="kind-tag" style={{ '--tone': KINDS[kind].tone }}><Icon name={KINDS[kind].icon} />{KINDS[kind].one}</span>;
@@ -144,7 +144,7 @@ function WaitingList({ user, onDone }) {
   const [docs, setDocs] = useState(null);
   const isHr = ['hr', 'admin'].includes(user?.role);
   const items = data?.items || [];
-  const s = find.trim().toLowerCase();
+  const s = fold(find);
   const shown = useMemo(() => items.filter(x => (!kind || x.kind === kind) && (!dept || String(x.department_id) === dept)
     && match(s, x.full_name, x.employee_no, x.department) && (!from || x.date >= from) && (!to || x.date <= to)), [items, kind, dept, s, from, to]);
   // Drop picks that are no longer shown (decided, or filtered away), so a bulk action only touches what is on screen.
@@ -216,7 +216,7 @@ function Decided({ user }) {
   const [kind, setKind] = useState('');
   const [find, setFind] = useState('');
   const [result, setResult] = useState('');
-  const s = find.trim().toLowerCase();
+  const s = fold(find);
   const shown = (rows || []).filter(r => (!kind || r.kind === kind) && (!result || r.status === result) && match(s, r.full_name, r.employee_no, r.department, r.decided_by_name));
   const what = r => r.kind === 'leave' ? `${r.leave_type}, ${fmtDate(r.date)}${r.end_date !== r.date ? ` – ${fmtDate(r.end_date)}` : ''} (${r.half ? '½ day' : plural(+r.days, 'day')})`
     : r.kind === 'permissions' ? `${fmtDate(r.date)}, ${clock(r.from_min)} – ${clock(r.to_min)}`

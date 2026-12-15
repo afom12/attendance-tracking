@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useLoad, usePrefs, Avatar, Chip, Icon, Empty, ErrorNote, nowMin, hours, minOf, onBreak, STATUS, FLAG_TEXT } from '../lib.jsx';
+import { useLoad, usePrefs, Avatar, Chip, Icon, Empty, ErrorNote, nowMin, hours, minOf, onBreak, STATUS, FLAG_TEXT, fold } from '../lib.jsx';
 import { SERIES, WAITING, StackedDays, Arrivals, Legend, CountUp, Donut, Sparkline, WeekdayBars } from '../charts.jsx';
 import { FixRecord } from './Team.jsx';
 import { LOOK, vis, StatusChip, ReaderBanner, readerBehind as isBehind } from '../status.jsx';
@@ -93,12 +93,12 @@ function StatusBoard({ people, board, from, to, onlyHr }) {
   }, [from]);
   const cells = useMemo(() => { const m = {}; for (const b of board) (m[b.employee_id] ||= {})[b.date] = b; return m; }, [board]);
   const rows = useMemo(() => {
-    const s = search.trim().toLowerCase();
+    const s = fold(search);
     return people.map(p => {
       const c = cells[p.employee_id] || {}, vals = Object.values(c);
       return { ...p, c, late: vals.filter(x => ['late', 'half_day'].includes(x.status)).length, absent: vals.filter(x => x.status === 'absent').length,
         flags: vals.filter(x => x.flag).length };
-    }).filter(p => (!s || p.full_name.toLowerCase().includes(s) || String(p.employee_no).toLowerCase().includes(s) || (p.department || '').toLowerCase().includes(s))
+    }).filter(p => (!s || fold(p.full_name).includes(s) || String(p.employee_no).toLowerCase().includes(s) || (p.department || '').toLowerCase().includes(s))
       && (!issues || p.late || p.absent || p.flags));
   }, [people, cells, search, issues]);
   useEffect(() => setPage(0), [search, issues]);
@@ -149,8 +149,8 @@ function TodayTable({ rows, date, user, shift, onChanged }) {
   const canFix = ['hr', 'admin'].includes(user.role);
   const counts = useMemo(() => Object.fromEntries(FILTERS.map(([k, , f]) => [k, rows.filter(f).length])), [rows]);
   const shown = useMemo(() => {
-    const test = FILTERS.find(f => f[0] === filter)[2], s = search.trim().toLowerCase();
-    return rows.filter(r => test(r) && (!s || r.full_name.toLowerCase().includes(s) || String(r.employee_no).toLowerCase().includes(s) || (r.department || '').toLowerCase().includes(s)));
+    const test = FILTERS.find(f => f[0] === filter)[2], s = fold(search);
+    return rows.filter(r => test(r) && (!s || fold(r.full_name).includes(s) || String(r.employee_no).toLowerCase().includes(s) || (r.department || '').toLowerCase().includes(s)));
   }, [rows, filter, search]);
   useEffect(() => setPage(0), [filter, search]);
   const pages = Math.max(1, Math.ceil(shown.length / PAGE)), from = page * PAGE;
@@ -209,8 +209,8 @@ function LatestCheckins({ rows, today }) {
   const [shown, setShown] = useState(FEED_PAGE);
   useEffect(() => setShown(FEED_PAGE), [search, oldest]);
   const list = useMemo(() => {
-    const s = search.trim().toLowerCase();
-    const hit = rows.filter(r => !s || r.full_name.toLowerCase().includes(s) || String(r.employee_no || '').toLowerCase().includes(s) || (r.department || '').toLowerCase().includes(s));
+    const s = fold(search);
+    const hit = rows.filter(r => !s || fold(r.full_name).includes(s) || String(r.employee_no || '').toLowerCase().includes(s) || (r.department || '').toLowerCase().includes(s));
     return oldest ? [...hit].reverse() : hit;
   }, [rows, search, oldest]);
   return (

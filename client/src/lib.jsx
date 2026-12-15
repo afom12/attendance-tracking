@@ -66,6 +66,9 @@ export function toEthiopian(iso) {
 // A timestamp shown in East Africa Time, whatever the device's own time zone is.
 const eat = ts => new Date(new Date(ts).getTime() + 3 * 36e5);
 export const minToHHMM = m => m == null ? '' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+// Search text: lower case, and runs of spaces read as one. Some names are stored with two spaces,
+// which a page shows as one; without this, typing the name as shown would find nobody.
+export const fold = v => String(v ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
 export const hours = min => (Math.round(min / 6) / 10).toFixed(1);
 
 const Prefs = createContext(null);
