@@ -126,3 +126,7 @@
 - desktop-test.mjs covers Dashboard, Daily attendance (Excel, week) and Approvals (Waiting/Decided), smallest window and print. HR 52/52, supervisor 46/46 against a throwaway copy.
 - Fixed: name searches ignored names stored with double spaces (lib.jsx fold(), 5 pages).
 - desktop/HR-INSTALL.md written. No app rebuild needed (the app loads the hosted site).
+
+## 15 Dec 2026 — Name spaces fix, dev server without scheduler, committed
+- One-time fix with audit entries; 8 local names fixed. hr.js: a name saved with extra spaces is tidied (check passes).
+- npm run dev starts without the scheduler; README says so.

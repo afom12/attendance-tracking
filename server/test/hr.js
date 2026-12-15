@@ -361,5 +361,10 @@ r = await call('POST', '/api/notifications/clear', {}, abelTk);
 nl = (await call('GET', '/api/notifications', null, abelTk)).list;
 check('"Clear read" removes only the ones already read', r.cleared >= 1 && nl.every(n => !n.read_at) && nl.length === unreadBefore, [r, nl.length, unreadBefore]);
 
+// A name typed with extra spaces is saved with single spaces, so searching it as shown finds it.
+const spaced = await mk('H090', '  Tewodros   Kassa ', null);
+const savedName = (await call('GET', '/api/employees')).list.find(e => e.id === spaced.id)?.full_name;
+check('extra spaces in a new name are removed when it is saved', savedName === 'Tewodros Kassa', JSON.stringify(savedName));
+
 console.log(failed ? `\n${failed} FAILED` : '\nAll checks passed');
 process.exit(failed ? 1 : 0);

@@ -127,6 +127,17 @@ async function onceOnUpgrade(cq, cq1) {
     for (const a of sys) await cq("DELETE FROM attendance WHERE employee_id = $1 AND check_in IS NULL AND NOT manual AND status IN ('absent', 'not_in')", [a.id]);
     if (sys.length) console.log('The reader administrator account "Admins" (00000001) is now a system account: attendance not recorded.');
   });
+  // Some names were stored with spaces at the ends or two spaces inside ("Abenezer  Nega"). Pages show them
+  // with one space, so a search for the name as shown found nobody. Each name is tidied once, and every
+  // change is written to the audit log (old and new name) so it can be checked or undone by hand.
+  await once('name_spaces_done', async () => {
+    const fixed = await cq(`UPDATE employees e SET full_name = n.clean
+      FROM (SELECT id, full_name AS old, btrim(regexp_replace(full_name, '\\s+', ' ', 'g')) AS clean FROM employees) n
+      WHERE e.id = n.id AND n.clean <> n.old AND n.clean <> '' RETURNING e.id, n.old, n.clean`);
+    for (const f of fixed) await cq(`INSERT INTO audit_log (user_id, action, entity, entity_id, old_value, new_value)
+      VALUES (NULL, 'name-spaces', 'employee', $1, $2, $3)`, [String(f.id), { full_name: f.old }, { full_name: f.clean }]);
+    if (fixed.length) console.log(`Extra spaces removed from ${fixed.length} employee name(s); see the audit log (name-spaces).`);
+  });
   // Exceptions move to their own table (attendance_exceptions). Nothing is deleted or changed in the old
   // places: attendance.flag, its review_*/resolved_* columns and the audit log stay exactly as they are.
   // Every row copied here is marked origin = 'migrated' and says where it came from.

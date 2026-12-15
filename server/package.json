@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "node --watch --env-file=.env src/index.js",
+    "dev": "node --watch --env-file=.env src/index.js --no-scheduler",
+    "dev:scheduler": "node --watch --env-file=.env src/index.js",
     "test": "node --env-file-if-exists=.env test/run.js",
     "backup": "node --env-file-if-exists=.env scripts/backup.js",
     "backup:verify": "node --env-file-if-exists=.env scripts/backup.js verify"

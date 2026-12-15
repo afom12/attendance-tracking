@@ -165,7 +165,7 @@ function employeeFields(b, user) {
   if (!['employee', 'supervisor', 'hr', 'admin', 'management'].includes(role)) fail(400, 'Unknown role');
   if (role === 'admin' && user.role !== 'admin') fail(403, 'Only an administrator can create administrators');
   if (b.hire_date && !isDate(b.hire_date)) fail(400, 'Hire date is not valid');
-  return [b.employee_no.trim(), b.full_name.trim(), b.email?.trim() || null, b.phone?.trim() || null, role,
+  return [b.employee_no.trim(), b.full_name.trim().replace(/\s+/g, ' '), b.email?.trim() || null, b.phone?.trim() || null, role,
     b.department_id || null, b.shift_id || null, b.hire_date || null, b.fingerprint_id?.toString().trim() || null];
 }
 // When a fingerprint ID is linked, earlier punches from that ID become this employee's attendance.

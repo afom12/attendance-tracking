@@ -18,7 +18,12 @@ if (existsSync(dist)) {
 app.use(errorHandler);
 
 await whenReady();
-if (process.env.NO_SCHEDULER !== '1') {
+// Development (npm run dev) starts without the scheduler: a local server must not pull the office reader
+// or rewrite records in the local copy while the relay and the hosted system do the real work.
+// NO_SCHEDULER=1 does the same; npm run dev:scheduler runs it when a scheduler test is needed.
+const scheduler = process.env.NO_SCHEDULER !== '1' && !process.argv.includes('--no-scheduler');
+if (!scheduler) console.log('Scheduler off (development): no reader fetches, no daily processing.');
+if (scheduler) {
   // Keep today's records current (absences, missing check-outs) and close yesterday.
   tick(); setInterval(tick, 10 * 60000);
   // Readers on the office network are checked every minute, so an unplugged reader is noticed quickly.

@@ -17,7 +17,8 @@ createdb attendance
 cd server
 npm install
 cp .env.example .env          # then edit DATABASE_URL, JWT_SECRET, ADMIN_PASSWORD
-node --env-file=.env src/index.js
+npm run dev                   # development: restarts on changes, scheduler OFF (NO_SCHEDULER)
+# npm start                   # production-style: scheduler ON (daily processing, reader fetches)
 
 # 3. Screens (second terminal)
 cd client
@@ -27,6 +28,10 @@ npm run dev                   # open http://localhost:5173
 
 The tables are created on first start. Log in as **ADMIN** with the `ADMIN_PASSWORD` from `.env`;
 you are asked to choose a new password.
+
+`npm run dev` never starts the scheduler, so a development server does not fetch from the office reader
+or process days in the database it points at; the relay and the hosted system do that. To test the
+scheduler on purpose, use `npm run dev:scheduler` against a throwaway database.
 
 ## Passwords
 
