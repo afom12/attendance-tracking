@@ -130,3 +130,10 @@
 ## 15 Dec 2026 — Name spaces fix, dev server without scheduler, committed
 - One-time fix with audit entries; 8 local names fixed. hr.js: a name saved with extra spaces is tidied (check passes).
 - npm run dev starts without the scheduler; README says so.
+
+## 19 Dec 2026 — Relay off the laptop, logo, live updates, slow connections (branch relay-logo-live-slow, not pushed)
+- Relay removed from the dev laptop; live data: 0 duplicate punches; two relays cannot duplicate.
+- TE logo: web favicon/manifest/sidebar/login, desktop icons; desktop 1.1.0 installer; desktop test 52/52 (dev copy), installed 30/30, upgrade from 1.0.0 keeps the login.
+- Live: punch -> Dashboard median 15.1 s / max 18.9 s (test copy); live.js 30 checks.
+- Slow 3G cold load (before -> after): Login 23.1 -> 9.3 s (765 -> 168 KB), Dashboard 21.5 -> 13.0 s (648 -> 195 KB), Daily attendance 19.9 -> 12.8 s, Approvals 20.4 -> 12.9 s; warm visits 8-10 s -> 4.6-6.8 s. Fast 3G cold: 5.8-6.7 s -> 2.7-4.2 s. Main JS 425 -> 214 KB; dashboard data 78.8 -> 9 KB sent.
+- Verified 19 Dec: server suite all 13 files pass (777 checks, new once.js 16); client build; browser 155/155 layout checks (HR + admin, light/dark, 2400/1600/1100/640, Dashboard/Daily/Approvals, offline bar) and 9/9 connection checks (bar, kept data, offline page, "Not saved", retry with the same key = 1 saved approval); desktop test 52/52.

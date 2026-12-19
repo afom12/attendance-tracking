@@ -8,30 +8,101 @@ export const store = {
 // "signedIn" only remembers that a session was open, to show the login screen when it ends.
 store.set('token', null);   // left by earlier versions
 
+// ---------- Talking to the server, on a good or a bad connection ----------
+// Every request has a time limit, so a page never waits for ever on a dead line: reading 20 s, saving 30 s
+// (more for a large upload). A request that gets no answer (no connection, time limit) is a NetError; the
+// page then keeps what it shows, the bar at the top says "Last updated 10:42 · reconnecting…", and the
+// request is tried again a little later (useLoad). A save is never tried again by itself: the person sees
+// "Not saved" and chooses to try again. Each save carries a random key, and the retry of the same save the
+// same key, so the server saves it once even if the first try did arrive (server/src/once.js).
+export class NetError extends Error { constructor(message) { super(message); this.network = true; } }
+const READ_MS = 20000, WRITE_MS = 30000;
+
+// The connection as the app sees it: 'ok', 'slow' (an answer has taken more than 6 s) or 'down'.
+const conn = { state: 'ok', lastOk: null, pending: new Map(), subs: new Set() };
+const tell = () => conn.subs.forEach(f => f());
+const setConn = state => { if (conn.state !== state) { conn.state = state; tell(); } };
+export function useConnection() {
+  const [, redraw] = useState(0);
+  useEffect(() => { const f = () => redraw(n => n + 1); conn.subs.add(f); return () => conn.subs.delete(f); }, []);
+  return { state: conn.state, lastOk: conn.lastOk, offline: typeof navigator !== 'undefined' && navigator.onLine === false };
+}
+// Called when the connection works again, so pages that failed to load try at once.
+export const onReconnect = f => { const g = () => conn.state === 'ok' && f(); conn.subs.add(g); return () => conn.subs.delete(g); };
+
+// Random keys: crypto.randomUUID only exists on secure (https) pages, and the office server is plain http.
+const randomKey = () => {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+};
+// The key of a save that got no answer, kept for its retry: same address and same content = same save.
+const unanswered = new Map();
+
 export async function api(path, { method = 'GET', body } = {}) {
-  const res = await fetch('/api' + path, {
-    method, headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const write = method !== 'GET';
+  const text = body ? JSON.stringify(body) : undefined;
+  const same = write && `${method} ${path} ${text || ''}`;
+  const key = write && !path.startsWith('/auth/') ? unanswered.get(same) || randomKey() : null;
+  const ctl = new AbortController(), id = Symbol();
+  const limit = write ? WRITE_MS + (text ? Math.ceil(text.length / 10000) * 1000 : 0) : READ_MS;
+  const timer = setTimeout(() => ctl.abort(), limit);
+  const slow = setTimeout(() => setConn(conn.state === 'down' ? 'down' : 'slow'), 6000);
+  conn.pending.set(id, Date.now());
+  let res;
+  try {
+    res = await fetch('/api' + path, {
+      method, credentials: 'same-origin', signal: ctl.signal, body: text,
+      headers: { 'Content-Type': 'application/json', ...(key ? { 'Idempotency-Key': key } : {}) },
+    });
+  } catch {
+    if (key) unanswered.set(same, key);
+    setConn('down');
+    throw new NetError(write
+      ? 'Not saved: the connection dropped before the server answered. Try again (it will not be saved twice).'
+      : 'Cannot reach the attendance system. Check the internet connection; this page tries again by itself.');
+  } finally { clearTimeout(timer); clearTimeout(slow); conn.pending.delete(id); }
+  // An answer came, so the connection works (even if the answer is a refusal).
+  conn.lastOk = Date.now();
+  setConn(conn.pending.size && [...conn.pending.values()].some(t => Date.now() - t > 6000) ? 'slow' : 'ok');
+  if (key && res.status >= 500) unanswered.set(same, key); else if (key) unanswered.delete(same);
   if (res.status === 401 && path !== '/auth/login' && store.get('signedIn')) { store.set('signedIn', null); window.location.reload(); }
   const json = (res.headers.get('content-type') || '').includes('application/json');
   const data = json ? await res.json().catch(() => ({})) : {};
-  if (!res.ok) throw new Error(data.error || (res.status === 404
+  if (!res.ok) throw new Error(data.error ? (write && res.status >= 500 ? `Not saved: ${data.error} Try again.` : data.error) : res.status === 404
     ? 'The server does not know this request. If the system was just updated, restart the server.'
     : res.status === 429 ? 'Too many requests. Wait a few minutes and try again.'
-    : res.status >= 500 || res.status === 0 ? 'The server could not be reached. Check that it is running.' : `Request failed (${res.status})`));
+    : res.status >= 500 ? (write ? 'Not saved: the server had a problem. Try again (it will not be saved twice).' : 'The server had a problem answering. Try again in a moment.')
+    : `Request failed (${res.status})`);
   // An HTML page instead of data means the request never reached the API (an old server or a wrong address).
   if (!json) throw new Error('The server answered with a web page instead of data. Restart the server so it has the latest version.');
   return data;
 }
-// Load data for a page; returns [data, reload, error].
+// Load data for a page; returns [data, reload, error]. When the connection fails, the page keeps showing what it
+// last had (the bar at the top says so) and tries again after 2, 4, 8 … up to 60 seconds, and at once when the
+// connection or the window comes back. Only a page that never loaded shows the error.
 export function useLoad(path, deps = []) {
   const [state, setState] = useState({ data: null, error: null });
+  const retry = useRef({ timer: null, wait: 2000, failed: false });
   const reload = useCallback(() => {
     if (!path) return;
-    api(path).then(data => setState({ data, error: null })).catch(e => setState({ data: null, error: e.message }));
+    const r = retry.current;
+    clearTimeout(r.timer);
+    api(path).then(data => { r.failed = false; r.wait = 2000; setState({ data, error: null }); })
+      .catch(e => {
+        if (!e.network) return setState({ data: null, error: e.message });
+        r.failed = true;
+        setState(s => ({ data: s.data, error: s.data ? null : e.message }));
+        r.timer = setTimeout(reload, r.wait);
+        r.wait = Math.min(r.wait * 2, 60000);
+      });
   }, [path]);
   useEffect(reload, [reload, ...deps]);
+  useEffect(() => {
+    const again = () => { if (retry.current.failed && document.visibilityState === 'visible') { retry.current.wait = 2000; reload(); } };
+    const off = onReconnect(again);
+    window.addEventListener('online', again); document.addEventListener('visibilitychange', again);
+    return () => { off(); clearTimeout(retry.current.timer); window.removeEventListener('online', again); document.removeEventListener('visibilitychange', again); };
+  }, [reload]);
   return [state.data, reload, state.error];
 }
 
@@ -108,6 +179,9 @@ export function PrefsProvider({ children }) {
   const [eth, setEthState] = useState(store.get('eth', '0') === '1');
   const setLang = v => { store.set('lang', v); setLangState(v); };
   const setEth = v => { store.set('eth', v ? '1' : '0'); setEthState(v); };
+  // The Amharic font (about 200 KB) is downloaded only for someone who reads the app in Amharic. In English the
+  // few Amharic words (the language button, the Ethiopian clock) use the font the computer already has.
+  useEffect(() => { if (lang === 'am') import('@fontsource-variable/noto-sans-ethiopic'); }, [lang]);
   // Theme: 'light' or 'dark' when chosen, otherwise follow the device.
   const [theme, setThemeState] = useState(store.get('theme', ''));
   useEffect(() => { if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme; }, [theme]);
@@ -296,13 +370,47 @@ export function ThemePicker() {
 export const Field = ({ label, children, wide }) => <label className={'field' + (wide ? ' wide' : '')}><span>{label}</span>{children}</label>;
 export const ErrorNote = ({ children }) => children ? <p className="error" role="alert">{children}</p> : null;
 export const Empty = ({ children }) => <p className="empty">{children}</p>;
-// Runs an action, shows its error, and tells the caller when it worked.
+// Runs an action, shows its error, and tells the caller when it worked. A second press while the first is still
+// running does nothing (a double click, or an impatient press on a slow line, never sends the save twice).
 export function useAction() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const running = useRef(false);
   const run = async fn => {
-    setError(''); setBusy(true);
-    try { await fn(); return true; } catch (e) { setError(e.message); return false; } finally { setBusy(false); }
+    if (running.current) return false;
+    running.current = true; setError(''); setBusy(true);
+    try { await fn(); return true; } catch (e) { setError(e.message); return false; } finally { running.current = false; setBusy(false); }
   };
   return { error, busy, run, setError };
+}
+
+// The bar at the top of every page when the connection is slow or lost. It says when the data on screen was last
+// fresh, so nobody mistakes old figures for current ones, and it keeps checking (2, 4, 8 … 60 s, and at once when
+// the computer reports it is back online or the window is shown again). Words, not only a colour.
+export function ConnectionBanner() {
+  const { state, lastOk, offline } = useConnection();
+  const { fmtTime } = usePrefs();
+  useEffect(() => {
+    if (state !== 'down') return;
+    let wait = 2000, timer = null, gone = false;
+    const probe = () => {
+      clearTimeout(timer);
+      if (gone) return;
+      api('/live/version').catch(() => { if (!gone) { timer = setTimeout(probe, wait); wait = Math.min(wait * 2, 60000); } });
+    };
+    const now = () => { wait = 2000; if (document.visibilityState === 'visible') probe(); };
+    timer = setTimeout(probe, wait);
+    window.addEventListener('online', now); document.addEventListener('visibilitychange', now);
+    return () => { gone = true; clearTimeout(timer); window.removeEventListener('online', now); document.removeEventListener('visibilitychange', now); };
+  }, [state]);
+  if (state === 'ok') return null;
+  const when = lastOk ? `Last updated ${fmtTime(lastOk)}` : 'Not loaded yet';
+  return (
+    <p className={'conn conn-' + state} role="status">
+      <Icon name={state === 'down' ? 'alert' : 'clock'} />
+      {state === 'down'
+        ? <span><b>{offline ? 'No internet connection' : 'Connection lost'}</b> · {when} · reconnecting…</span>
+        : <span><b>Slow connection</b> · still loading, what you see stays on screen</span>}
+    </p>
+  );
 }

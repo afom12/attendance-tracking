@@ -12,8 +12,13 @@ import { errorHandler } from './security.js';
 // In production the built React app is served from the same server.
 const dist = fileURLToPath(new URL('../../client/dist', import.meta.url));
 if (existsSync(dist)) {
-  app.use(express.static(dist));
-  app.get('*', (req, res) => res.sendFile(dist + '/index.html'));
+  // Files under /assets have their content's fingerprint in the name, so a browser may keep them for a year and
+  // never ask again; a new version has new names. The page itself (index.html) is always checked, so an update
+  // reaches everyone at once. Icons and the manifest are kept for a day.
+  app.use(express.static(dist, { setHeaders(res, file) {
+    res.setHeader('Cache-Control', /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : /index\.html$/.test(file) ? 'no-cache' : 'public, max-age=86400');
+  } }));
+  app.get('*', (req, res) => { res.setHeader('Cache-Control', 'no-cache'); res.sendFile(dist + '/index.html'); });
 }
 app.use(errorHandler);
 

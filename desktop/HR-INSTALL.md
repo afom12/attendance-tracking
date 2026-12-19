@@ -47,13 +47,19 @@ Forgot your password? Ask the system administrator to set a new one.
 ## 3. "Cannot reach the attendance system"
 
 If you see this screen, the app cannot connect to the system right now. Usually the internet
-is down or slow.
+is down. (A slow connection alone does not bring this screen: the app first checks whether the
+system still answers and, if it does, simply loads the page again.)
 
 - **Nothing is lost.** The fingerprint reader keeps every punch and sends it when the
   connection returns.
 - **You do not need to do anything.** The app keeps trying and opens the system by itself as
   soon as it can. You can also click **Try again now**.
 - If it lasts more than a few minutes while other websites work, tell the system administrator.
+
+When the connection is slow or drops for a moment while you work, a yellow bar at the top of the
+page says **Slow connection** or **Connection lost · Last updated 10:42 · reconnecting…**. The page
+keeps showing what it had, and fills in again by itself when the connection is back. If a save
+(for example an approval) shows **Not saved**, press the button again: it is never saved twice.
 
 ## 4. Useful to know
 

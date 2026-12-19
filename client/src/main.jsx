@@ -5,7 +5,7 @@ import { PrefsProvider } from './lib.jsx';
 import App from './App.jsx';
 import '@fontsource-variable/figtree';
 import '@fontsource-variable/bricolage-grotesque';
-import '@fontsource-variable/noto-sans-ethiopic';
+// The Amharic font is loaded only when Amharic is chosen (PrefsProvider in lib.jsx).
 import './styles.css';
 import './dashboard.css';
 

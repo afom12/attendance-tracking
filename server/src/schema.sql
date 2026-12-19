@@ -204,3 +204,13 @@ CREATE TABLE IF NOT EXISTS attendance_exceptions (
   UNIQUE (employee_id, date, kind));
 CREATE INDEX IF NOT EXISTS attendance_exceptions_status ON attendance_exceptions (status, date);
 CREATE INDEX IF NOT EXISTS audit_log_entity ON audit_log (entity, entity_id);
+
+-- ===== Saved only once (Dec 2026) =====
+-- On a slow or broken connection a save can reach the server while its answer is lost; the screen then offers
+-- "Try again". Each save carries a random key (Idempotency-Key header) and the same key on its retry, so the
+-- retry gets the first answer back instead of saving a second time. Kept one day (cleaned in jobs.js tick).
+-- status and body are empty while the first request is still running.
+CREATE TABLE IF NOT EXISTS request_keys (
+  key text PRIMARY KEY, method text NOT NULL, path text NOT NULL, status int, body jsonb,
+  created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS request_keys_created ON request_keys (created_at);

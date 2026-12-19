@@ -15,8 +15,8 @@
   --shadow: 0 1px 2px rgb(17 26 21 / .04), 0 6px 20px -10px rgb(17 26 21 / .14);
   --shadow-lg: 0 30px 70px -20px rgb(17 26 21 / .35), 0 2px 6px rgb(17 26 21 / .06);
   --r: 16px; --r-sm: 10px;
-  --body: 'Figtree Variable', 'Noto Sans Ethiopic Variable', system-ui, sans-serif;
-  --display: 'Bricolage Grotesque Variable', 'Noto Sans Ethiopic Variable', system-ui, sans-serif;
+  --body: 'Figtree Variable', 'Noto Sans Ethiopic Variable', 'Ebrima', 'Nyala', system-ui, sans-serif;
+  --display: 'Bricolage Grotesque Variable', 'Noto Sans Ethiopic Variable', 'Ebrima', 'Nyala', system-ui, sans-serif;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -407,3 +407,13 @@ main.login { padding: 0; }
 .me-menu .theme-pick { margin: 0 .2rem .2rem; }
 .me-menu .theme-pick button { justify-content: center; text-align: center; padding: .35rem .3rem; min-height: 3.3rem; }
 .me-menu .menu-label { font-size: .7rem; font-weight: 700; color: var(--faint); text-transform: uppercase; letter-spacing: .08em; padding: .4rem .6rem .35rem; }
+
+/* Connection bar (ConnectionBanner in lib.jsx): amber = needs a look; the words carry the meaning. */
+.conn { position: sticky; top: 0; z-index: 7; display: flex; align-items: center; gap: .5rem; margin: -1rem 0 1.25rem; padding: .55rem .9rem;
+  border-radius: var(--r-sm); border: 1px solid var(--line-strong); background: var(--gold-wash); color: var(--ink); font-size: .9rem; box-shadow: var(--shadow-sm); }
+.conn .i { flex: none; color: var(--gold); }
+.conn b { font-weight: 650; }
+.conn-slow { background: var(--surface); }
+@media (max-width: 900px) { .conn { top: 3.6rem; margin-top: -.5rem; } }
+.page-wait { display: grid; place-items: center; min-height: 100vh; gap: 1rem; color: var(--soft); }
+.page-wait .brand { justify-content: center; }

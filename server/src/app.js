@@ -4,11 +4,13 @@
 // - api/index.mjs on Vercel: one request at a time; the timers are replaced by /api/cron/tick, which
 //   Vercel Cron and the office relay call.
 import express from 'express';
+import compression from 'compression';
 import crypto from 'node:crypto';
 import { config, checkConfig } from './config.js';
 import { api, iclock, hik } from './routes.js';
 import { initDb } from './db.js';
 import { tick } from './jobs.js';
+import { once } from './once.js';
 import { headers, noStore, apiLimiter, errorHandler } from './security.js';
 
 checkConfig();
@@ -20,6 +22,9 @@ export const whenReady = () => (ready ||= initDb().catch(e => { ready = null; th
 export const app = express();
 app.set('trust proxy', config.trustProxy);
 app.use(headers);
+// Compressed answers (gzip): the dashboard's data is about 4 times smaller, which matters on a slow mobile line.
+// Files that are already compressed (Excel, PDF, pictures) are left as they are.
+app.use(compression());
 app.use((req, res, next) => whenReady().then(() => next(), next));
 
 // Scheduled work (absences, reminders, backups), for hosts without timers. Only a caller holding
@@ -38,4 +43,4 @@ app.use('/hik', express.text({ type: '*/*', limit: '10mb' }), hik);
 app.use(['/api/punches/import', '/api/employees/import'], express.json({ limit: '5mb' }));
 // A leave document is at most 3 MB, about 4 MB once written as text (Vercel takes 4.5 MB per request).
 app.use(/^\/api\/leave\/requests\/\d+\/attachments$/, express.json({ limit: '5mb' }));
-app.use('/api', noStore, apiLimiter, express.json({ limit: '200kb' }), api);
+app.use('/api', noStore, apiLimiter, express.json({ limit: '200kb' }), once, api);

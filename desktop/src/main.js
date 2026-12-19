@@ -175,6 +175,29 @@ function onDownload(event, item) {
 const IGNORED_ERRORS = new Set([-3]); // ERR_ABORTED: a download or a page replaced before it finished
 const RETRY_SECONDS = [5, 10, 20, 30];
 let retryTimer = null, retryCount = 0;
+// A page that fails to load is not proof that the system is out of reach: on a slow or unsteady line a load can
+// time out or be cut while the server still answers. So before the offline screen, the app asks the server
+// directly (and waits up to 20 s for it). If it answers, the page is simply loaded again (twice at most within
+// two minutes); only when it does not answer is the offline screen shown.
+const CHECK_MS = 20000;
+let quickRetries = [];
+async function reachable() {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), CHECK_MS);
+  try { await session.fromPartition(PARTITION).fetch(ORIGIN + '/', { method: 'HEAD', cache: 'no-store', signal: ctl.signal }); return true; }
+  catch { return false; } finally { clearTimeout(timer); }
+}
+async function loadFailed(failedUrl, description) {
+  const back = isTrusted(failedUrl) ? failedUrl : ORIGIN + '/';
+  quickRetries = quickRetries.filter(at => Date.now() - at < 120000);
+  if (quickRetries.length < 2 && await reachable()) {
+    if (!win || win.isDestroyed()) return;
+    quickRetries.push(Date.now());
+    log('a page did not load (' + description + ') but the system answers: loading it again');
+    win.loadURL(back);
+    return;
+  }
+  if (win && !win.isDestroyed()) showOffline(failedUrl, description);
+}
 function showOffline(failedUrl, description) {
   const back = isTrusted(failedUrl) ? failedUrl : ORIGIN + '/';
   log('cannot reach the system:', description);
@@ -233,7 +256,7 @@ function createWindow() {
 
   win.webContents.on('did-fail-load', (_e, code, description, url, isMainFrame) => {
     if (!isMainFrame || IGNORED_ERRORS.has(code) || isOfflinePage(url)) return;
-    showOffline(url, description);
+    loadFailed(url, description);
   });
   // A real answer from the server resets the retry delay. (An error page is shown under the failed
   // address too, so "finished loading" alone does not prove the system answered.)
