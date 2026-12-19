@@ -5,6 +5,9 @@ backups/
 *.dump
 logs/
 relay/.env
+# Any copy or renamed settings file (it holds the reader password and keys); only the examples are kept
+.env.*
+!.env.example
 relay/state.json
 .env.cloud
 desktop/release/
