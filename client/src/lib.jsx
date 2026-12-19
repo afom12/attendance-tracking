@@ -192,7 +192,7 @@ export function Stat({ label, value, unit, sub, icon, tone, on, onClick }) {
   return onClick ? <button className={cls} onClick={onClick} aria-pressed={!!on}>{body}</button> : <div className={cls}>{body}</div>;
 }
 export const Brand = () => (
-  <div className="brand"><span className="mark"><Icon name="finger" /></span><span><b>Trade Ethiopia</b><span>Attendance</span></span></div>
+  <div className="brand"><span className="mark"><img src="/icon-96.png" alt="" width="96" height="96" /></span><span><b>Trade Ethiopia</b><span>Attendance</span></span></div>
 );
 
 // A panel that slides in from the right: one task at a time, the list stays visible behind it.

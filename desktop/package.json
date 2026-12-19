@@ -1,7 +1,7 @@
 {
   "name": "trade-ethiopia-attendance-desktop",
   "productName": "Trade Ethiopia Attendance",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Windows window for the Trade Ethiopia attendance system. It opens the hosted system; it keeps no attendance data of its own.",
   "author": "Trade Ethiopia",
   "private": true,

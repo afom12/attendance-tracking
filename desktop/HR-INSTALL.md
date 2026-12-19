@@ -6,7 +6,7 @@ or reinstall at any time.
 
 ## 1. Install
 
-1. You will be given a file named **TradeEthiopiaAttendance-Setup-1.0.0.exe** (on a USB stick
+1. You will be given a file named **TradeEthiopiaAttendance-Setup-1.1.0.exe** (on a USB stick
    or a shared folder). Copy it to your computer and double-click it.
 2. Windows may show a blue box: **"Windows protected your PC"**.
    This is normal for this app. It appears because the app is new to Windows, not because
@@ -18,6 +18,19 @@ or reinstall at any time.
 3. Choose **Only for me**, then **Next**, then **Install**.
 4. When it finishes, click **Finish**. A shortcut called **Trade Ethiopia Attendance** is placed
    on your desktop and in the Start menu.
+
+## Updating from an older version (1.0.0)
+
+Version 1.1.0 shows the Trade Ethiopia logo (the gold "TE" circle) instead of the green
+fingerprint. Everything else works as before.
+
+1. Close the app if it is open.
+2. Double-click **TradeEthiopiaAttendance-Setup-1.1.0.exe** and go through the same steps as above.
+   You do not need to remove the old version first: the new one replaces it.
+3. You stay logged in, and your settings (for example **Start with Windows**) are kept.
+4. If the desktop or taskbar still shows the old green picture, restart the computer. If you had
+   pinned the app to the taskbar, right-click it, choose **Unpin from taskbar**, open the app from
+   the Start menu and pin it again.
 
 ## 2. Log in
 

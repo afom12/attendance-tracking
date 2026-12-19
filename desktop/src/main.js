@@ -30,7 +30,9 @@ const ICON = path.join(__dirname, 'assets', 'icon.png');
 const ALLOWED_PERMISSIONS = new Set(['geolocation', 'clipboard-sanitized-write', 'fullscreen']);
 
 app.setName(APP_NAME);
-app.setAppUserModelId('com.tradeethiopia.attendance');
+// The taskbar groups windows and picks their icon by this ID. The development copy (electron.exe, with
+// Electron's own icon) gets a different one, or Windows may show its icon for the installed app.
+app.setAppUserModelId(app.isPackaged ? 'com.tradeethiopia.attendance' : 'com.tradeethiopia.attendance.dev');
 app.enableSandbox();
 
 // ---------- Log (userData/logs/desktop.log, kept small) ----------
