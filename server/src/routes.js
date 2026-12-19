@@ -120,6 +120,23 @@ api.post('/auth/logout', (req, res) => { clearSessionCookie(req, res); res.json(
 api.use(auth);
 
 api.get('/me', (req, res) => res.json(req.user));
+
+// ---------- Live: has anything changed? ----------
+// Open pages (Dashboard, Daily attendance) ask this every 15 seconds and reload their data only when the answer
+// changes, instead of reloading everything every minute. "version" moves when a punch arrives (from the reader
+// or a phone) and when anything is recorded in the audit log (an HR fix, a decision, an import), so a change
+// made on another computer also shows. The answer is kept for a few seconds per running copy of the server:
+// many open pages cost one small query, not one each. It says nothing about who punched.
+export const LIVE_CACHE_MS = 5000;
+let live = { at: 0, body: null };
+api.get('/live/version', wrap(async (req, res) => {
+  if (!live.body || Date.now() - live.at >= LIVE_CACHE_MS) {
+    const r = await q1(`SELECT (SELECT id FROM punches ORDER BY id DESC LIMIT 1) AS punch_id,
+        (SELECT received_at FROM punches ORDER BY id DESC LIMIT 1) AS punch_at, (SELECT max(id) FROM audit_log) AS audit_id`);
+    live = { at: Date.now(), body: { version: `${r.punch_id || 0}.${r.audit_id || 0}`, last_punch_at: r.punch_at } };
+  }
+  res.json(live.body);
+}));
 api.post('/auth/change-password', passwordLimiter, wrap(async (req, res) => {
   const { current, next } = req.body;
   if (typeof current !== 'string' || typeof next !== 'string') fail(400, 'Enter the current password and the new one');
@@ -1216,17 +1233,17 @@ api.get('/dashboard/team', REPORT, wrap(async (req, res) => {
     WHERE ${scope} AND e.active AND a.date BETWEEN $3 AND $4 AND a.status IN ${LATE}
     GROUP BY e.id, d.name ORDER BY times DESC, minutes DESC LIMIT 5`, [...p, from, to]);
   // Latest check-ins: each person once, at their most recent punch in the last two days (the dashboard searches and sorts them).
-  const recent = await q(`SELECT * FROM (SELECT DISTINCT ON (e.id) pu.id, pu.punched_at, pu.source, dv.name AS device, e.id AS employee_id, e.full_name, e.employee_no, d.name AS department, a.status
-    FROM punches pu JOIN employees e ON e.id = pu.employee_id LEFT JOIN departments d ON d.id = e.department_id LEFT JOIN devices dv ON dv.id = pu.device_id
+  const recent = await q(`SELECT * FROM (SELECT DISTINCT ON (e.id) pu.id, pu.punched_at, e.id AS employee_id, e.full_name, e.employee_no, d.name AS department, a.status
+    FROM punches pu JOIN employees e ON e.id = pu.employee_id LEFT JOIN departments d ON d.id = e.department_id
     LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = $3
     WHERE ${scope} AND pu.punched_at >= now() - interval '2 days' ORDER BY e.id, pu.punched_at DESC) x ORDER BY punched_at DESC LIMIT 300`, [...p, to]);
 
-  // Everyone's day today, for the table at the top of the dashboard. "source" is how the first punch arrived.
+  // Everyone's day today, for the table at the top of the dashboard. Only what the page shows is sent (no punch
+  // source, no "set by HR" mark): on a slow mobile line every field counts.
   const todayRows = await q(`SELECT e.id AS employee_id, e.employee_no, e.full_name, d.name AS department,
-      a.id, a.check_in, a.check_out, a.break_out, a.break_in, a.long_break_min, a.worked_min, a.late_min, COALESCE(a.status, 'off') AS status, a.flag, COALESCE(a.manual, false) AS manual,
-      (SELECT pu.source FROM punches pu WHERE pu.employee_id = e.id AND pu.punched_at >= $4 AND pu.punched_at < $5 ORDER BY pu.punched_at LIMIT 1) AS source
+      a.id, a.check_in, a.check_out, a.break_out, a.break_in, a.long_break_min, a.worked_min, a.late_min, COALESCE(a.status, 'off') AS status, a.flag
     FROM employees e LEFT JOIN departments d ON d.id = e.department_id LEFT JOIN attendance a ON a.employee_id = e.id AND a.date = $3
-    WHERE ${scope} AND ${STAFF('e')} ORDER BY e.full_name`, [...p, to, toUTC(to, 0), toUTC(to, 1440)]);
+    WHERE ${scope} AND ${STAFF('e')} ORDER BY e.full_name`, [...p, to]);
 
   // Attendance rate (arrived / expected) for two periods side by side. Extra days are not expected, so they are left out.
   const rateOf = async (a, b) => ({ from: a, to: b, ...(await q1(`SELECT count(*) FILTER (WHERE a.status IN ('present','late','half_day'))::int AS arrived,
@@ -1260,9 +1277,12 @@ api.get('/dashboard/team', REPORT, wrap(async (req, res) => {
   watch.devices = devices.filter(x => x.problem).length;
   // Status board: each person's status on the last 14 days, so HR sees patterns at a glance (colour per status).
   const boardFrom = addDays(to, -13);
-  const board = await q(`SELECT a.employee_id, a.date, a.status, a.flag, a.late_min, a.check_in, a.check_out, a.break_out, a.break_in, a.worked_min
+  // It is the biggest part of the answer (people x 14 days), so each square carries only what its tooltip shows,
+  // and empty values (no time, 0 minutes late, no flag) are left out.
+  const board = (await q(`SELECT a.employee_id, a.date, a.status, a.flag, a.late_min, a.check_in, a.check_out, a.break_out, a.break_in
     FROM attendance a JOIN employees e ON e.id = a.employee_id
-    WHERE ${scope} AND ${STAFF('e')} AND a.date BETWEEN $4 AND $3`, [...p, to, boardFrom]);
+    WHERE ${scope} AND ${STAFF('e')} AND a.date BETWEEN $4 AND $3`, [...p, to, boardFrom]))
+    .map(b => Object.fromEntries(Object.entries(b).filter(([, v]) => v != null && v !== 0)));
   const coverage = await readerCoverage();
   res.json({ from, to, days, employees, today: await day(to), coverage, board_from: boardFrom, board,
     shift: { start_min: start, end_min: shift?.end_min ?? 1050, break_start: shift?.break_start ?? null, break_end: shift?.break_end ?? null }, previous: prevDate ? { date: prevDate, ...(await day(prevDate)) } : null,

@@ -1,17 +1,44 @@
-import { useEffect, useState } from 'react';
+import { Component, Suspense, lazy, useEffect, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { api, store, usePrefs, Field, ErrorNote, useAction, Avatar, Modal, Icon, Brand, PasswordInput, ThemePicker } from './lib.jsx';
-import Home from './pages/Home.jsx';
-import { MyAttendance, MyLeave } from './pages/Mine.jsx';
-import { TeamToday } from './pages/Team.jsx';
-import { Approvals } from './pages/Approvals.jsx';
-import { Exceptions } from './pages/Exceptions.jsx';
-import Employees from './pages/Employees.jsx';
-import { Reports, LeaveCalendar } from './pages/Reports.jsx';
-import Settings from './pages/Settings.jsx';
-import Notifications from './pages/Notifications.jsx';
-import Person from './pages/Person.jsx';
-import Dashboard from './pages/Dashboard.jsx';
+import { api, store, usePrefs, Field, ErrorNote, useAction, Avatar, Modal, Icon, Brand, PasswordInput, ThemePicker, ConnectionBanner } from './lib.jsx';
+
+// Each page is its own small download, fetched the first time it is opened, so the first visit on a slow line
+// does not wait for screens the person may never open. A download that fails (a dropped connection) is tried
+// twice more before the page says so.
+const page = (get, name = 'default') => lazy(async () => {
+  for (let i = 0; ; i++) {
+    try { const m = await get(); return { default: m[name] }; }
+    catch (e) { if (i >= 2) throw e; await new Promise(r => setTimeout(r, 1500 * (i + 1))); }
+  }
+});
+const Home = page(() => import('./pages/Home.jsx'));
+const MyAttendance = page(() => import('./pages/Mine.jsx'), 'MyAttendance');
+const MyLeave = page(() => import('./pages/Mine.jsx'), 'MyLeave');
+const TeamToday = page(() => import('./pages/Team.jsx'), 'TeamToday');
+const Approvals = page(() => import('./pages/Approvals.jsx'), 'Approvals');
+const Exceptions = page(() => import('./pages/Exceptions.jsx'), 'Exceptions');
+const Employees = page(() => import('./pages/Employees.jsx'));
+const Reports = page(() => import('./pages/Reports.jsx'), 'Reports');
+const LeaveCalendar = page(() => import('./pages/Reports.jsx'), 'LeaveCalendar');
+const Settings = page(() => import('./pages/Settings.jsx'));
+const Notifications = page(() => import('./pages/Notifications.jsx'));
+const Person = page(() => import('./pages/Person.jsx'));
+const Dashboard = page(() => import('./pages/Dashboard.jsx'));
+
+// A page that could not be downloaded (no connection, or the system was updated while the page was open) shows a
+// message with a button instead of a blank screen.
+class PageGuard extends Component {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidUpdate(prev) { if (prev.at !== this.props.at && this.state.failed) this.setState({ failed: false }); }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <section className="page"><ErrorNote>This page could not be loaded. Check the internet connection, then try again.</ErrorNote>
+      <p><button className="primary" onClick={() => window.location.reload()}>Try again</button></p></section>;
+  }
+}
+const PageSkeleton = () => <section className="page wide"><div className="skeleton" /></section>;
+const Waiting = ({ children }) => <main className="page-wait"><Brand /><p role="status">{children}</p></main>;
 
 const TEAM = ['supervisor', 'hr', 'admin', 'management'], DECIDE = ['supervisor', 'hr', 'admin', 'management'], HR = ['hr', 'admin'];
 const NAV = [
@@ -111,13 +138,20 @@ export default function App() {
   const [password, setPassword] = useState(false);
   const [counts, setCounts] = useState({});
   const location = useLocation();
-  const load = () => api('/me').then(u => { store.set('signedIn', '1'); setUser(u); }).catch(() => setUser(null)).finally(() => setReady(true));
+  // Someone who was logged in and whose connection fails is not sent to the login screen: the app waits and
+  // tries again (2, 4, 8 … 60 s), because their session is most likely still valid.
+  const [away, setAway] = useState(false);
+  const load = (wait = 2000) => api('/me').then(u => { store.set('signedIn', '1'); setAway(false); setUser(u); setReady(true); })
+    .catch(e => {
+      if (e.network && store.get('signedIn')) { setAway(true); setTimeout(() => load(Math.min(wait * 2, 60000)), wait); return; }
+      setUser(null); setReady(true);
+    });
   useEffect(() => { load(); }, []);
   const loadCounts = () => api('/counts').then(setCounts).catch(() => {});
   useEffect(() => { if (user && !user.must_change_password) loadCounts(); setMenu(false); setMeOpen(false); }, [user, location.pathname]);
   // New notifications arrive while the app is open (reminders run every 10 minutes), so check now and then.
   useEffect(() => { if (!user || user.must_change_password) return; const id = setInterval(loadCounts, 120000); return () => clearInterval(id); }, [user]);
-  if (!ready) return null;
+  if (!ready) return <Waiting>{away ? 'Cannot reach the attendance system yet. Check the internet connection; trying again…' : 'Loading…'}</Waiting>;
   if (!user) return <Login onDone={load} />;
   if (user.must_change_password) return <main className="login single"><ChangePassword forced onDone={load} /></main>;
 
@@ -161,6 +195,8 @@ export default function App() {
         </div>
       </aside>
       <main>
+        <ConnectionBanner />
+        <PageGuard at={location.pathname}><Suspense fallback={<PageSkeleton />}>
         <Routes>
           <Route path="/" element={TEAM.includes(user.role) ? <Dashboard user={user} /> : tracked ? <Home user={user} onRead={loadCounts} /> : <Navigate to="/notifications" replace />} />
           {tracked && <Route path="/me" element={<Home user={user} onRead={loadCounts} />} />}
@@ -177,6 +213,7 @@ export default function App() {
           {can('/settings') && <Route path="/settings" element={<Settings />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </Suspense></PageGuard>
       </main>
       {password && <Modal title={t('Change password')} onClose={() => setPassword(false)}><ChangePassword onDone={() => setPassword(false)} /></Modal>}
     </div>

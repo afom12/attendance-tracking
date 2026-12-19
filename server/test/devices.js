@@ -70,7 +70,11 @@ const win = { start: 525, end: 1050 }, at = s => new Date(s + '+03:00');
 const beat = (sync, hb) => ({ last_sync_at: at(sync), last_heartbeat_at: hb ? at(hb) : null });
 check('never heard from = never', stateOf({ last_sync_at: null }, S, win, at('2026-11-12T10:00:00')) === 'never', null);
 check('heard from 10 minutes ago = online', stateOf(beat('2026-11-12T09:50:00'), S, win, at('2026-11-12T10:00:00')) === 'online', null);
-check('a reader with heartbeats, silent 45 minutes = offline, even at night', stateOf(beat('2026-11-12T02:00:00', '2026-11-12T02:00:00'), S, null, at('2026-11-12T02:45:00')) === 'offline', null);
+check('a reader with heartbeats (or the office relay), silent 45 minutes during working hours = offline', stateOf(beat('2026-11-12T10:00:00', '2026-11-12T10:00:00'), S, win, at('2026-11-12T10:45:00')) === 'offline', null);
+check('a reader with heartbeats, silent at night (relay computer switched off) = idle, not a false alarm', stateOf(beat('2026-11-11T17:36:00', '2026-11-11T17:36:00'), S, win, at('2026-11-12T00:48:00')) === 'idle', null);
+check('a reader with heartbeats, silent on a day off = idle', stateOf(beat('2026-11-14T12:00:00', '2026-11-14T12:00:00'), S, null, at('2026-11-15T10:00:00')) === 'idle', null);
+check('a reader with heartbeats, still silent when the working day starts = offline', stateOf(beat('2026-11-11T17:36:00', '2026-11-11T17:36:00'), S, win, at('2026-11-12T08:45:00')) === 'offline', null);
+check('a reader with heartbeats, silent in the hour after the working day = still offline', stateOf(beat('2026-11-12T17:00:00', '2026-11-12T17:00:00'), S, win, at('2026-11-12T18:00:00')) === 'offline', null);
 check('a punch-only reader, silent at night = idle, not a false alarm', stateOf(beat('2026-11-11T17:35:00'), S, win, at('2026-11-12T02:00:00')) === 'idle', null);
 check('a punch-only reader, silent on a day off = idle', stateOf(beat('2026-11-13T17:35:00'), S, null, at('2026-11-15T10:00:00')) === 'idle', null);
 check('a punch-only reader, before people arrive = idle', stateOf(beat('2026-11-11T17:35:00'), S, win, at('2026-11-12T08:50:00')) === 'idle', null);
@@ -166,6 +170,11 @@ r = (await call('GET', '/api/devices')).list.find(e => e.id === zk.id);
 check('ZKTeco polling counts as a sign of life', r.kind === 'zkteco' && r.last_heartbeat_at && r.state === 'online', r);
 
 // ---------- Offline and back online ----------
+// The checks below use the real clock. A reader that sends signs of life is reported only during working hours,
+// so the test database gets a shift that covers the whole day, every day: the result is then the same at any hour.
+const allDay = (await q1("INSERT INTO shifts (name) VALUES ('Test all day') RETURNING id")).id;
+for (let w = 0; w < 7; w++) await q('INSERT INTO shift_days (shift_id, weekday, start_min, end_min) VALUES ($1, $2, 0, 1439)', [allDay, w]);
+await q("DELETE FROM holidays WHERE date = (now() AT TIME ZONE 'Africa/Addis_Ababa')::date");
 const s = await getSettings();
 const notes = async () => (await call('GET', '/api/notifications')).list;
 await deviceAlerts(s);
@@ -189,6 +198,8 @@ check('the outage is in the reader log from start to end', r.includes('offline')
 await q("UPDATE devices SET last_sync_at = now() - interval '2 hours', last_heartbeat_at = now() - interval '2 hours' WHERE id=$1", [zk.id]);
 await deviceAlerts(s);
 check('a second outage is reported again', (await notes()).filter(e => e.title === 'A fingerprint reader is not connected').length === 2, null);
+
+await q('DELETE FROM shifts WHERE id=$1', [allDay]);
 
 // ---------- Local network check ----------
 // The address rule and the knock itself use real sockets on this machine; the reader's answers over time are
