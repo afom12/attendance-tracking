@@ -46,7 +46,13 @@ for (const day of [D1, D2]) await call('POST', '/api/attendance/reprocess', { fr
 const d = await call('GET', '/api/dashboard/team?days=30');
 check('the dashboard answers', d.status === 200 && Array.isArray(d.board), d.status);
 check('coverage: the reader\'s last contact', d.coverage && new Date(d.coverage).getTime() === at(D2, '15:00').getTime(), d.coverage);
-check('shift: start, end and break of the working day', d.shift?.start_min === 525 && d.shift.end_min === 1050 && d.shift.break_start === 750 && d.shift.break_end != null, d.shift);
+// The dashboard shows TODAY's hours of the first shift (Saturday is a short day with no break; on a day off it
+// shows another day of that shift). On Monday-Friday that is 08:45-17:30 with the lunch break from 12:30.
+const todayShift = (await q(`SELECT start_min, end_min, break_start, break_end FROM shift_days
+  ORDER BY shift_id, (weekday = $1) DESC, weekday LIMIT 1`, [wd(today)]))[0];
+const weekday = wd(today) >= 1 && wd(today) <= 5;
+check("shift: start, end and break of today's working day", d.shift && ['start_min', 'end_min', 'break_start', 'break_end'].every(k => d.shift[k] === todayShift[k])
+  && (!weekday || (d.shift.start_min === 525 && d.shift.end_min === 1050 && d.shift.break_start === 750 && d.shift.break_end != null)), [wd(today), d.shift, todayShift]);
 check('board starts 13 days before today', d.board_from === addDays(today, -13), d.board_from);
 check('board rows all fall in the last 14 days', d.board.every(b => b.date >= d.board_from && b.date <= d.to), d.board.map(b => b.date));
 const cell = (e, date) => d.board.find(b => b.employee_id === e.id && b.date === date);
