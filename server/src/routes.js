@@ -120,6 +120,23 @@ api.post('/auth/logout', (req, res) => { clearSessionCookie(req, res); res.json(
 api.use(auth);
 
 api.get('/me', (req, res) => res.json(req.user));
+
+// ---------- Live: has anything changed? ----------
+// Open pages (Dashboard, Daily attendance) ask this every 15 seconds and reload their data only when the answer
+// changes, instead of reloading everything every minute. "version" moves when a punch arrives (from the reader
+// or a phone) and when anything is recorded in the audit log (an HR fix, a decision, an import), so a change
+// made on another computer also shows. The answer is kept for a few seconds per running copy of the server:
+// many open pages cost one small query, not one each. It says nothing about who punched.
+export const LIVE_CACHE_MS = 5000;
+let live = { at: 0, body: null };
+api.get('/live/version', wrap(async (req, res) => {
+  if (!live.body || Date.now() - live.at >= LIVE_CACHE_MS) {
+    const r = await q1(`SELECT (SELECT id FROM punches ORDER BY id DESC LIMIT 1) AS punch_id,
+        (SELECT received_at FROM punches ORDER BY id DESC LIMIT 1) AS punch_at, (SELECT max(id) FROM audit_log) AS audit_id`);
+    live = { at: Date.now(), body: { version: `${r.punch_id || 0}.${r.audit_id || 0}`, last_punch_at: r.punch_at } };
+  }
+  res.json(live.body);
+}));
 api.post('/auth/change-password', passwordLimiter, wrap(async (req, res) => {
   const { current, next } = req.body;
   if (typeof current !== 'string' || typeof next !== 'string') fail(400, 'Enter the current password and the new one');

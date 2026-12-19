@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 
 export const store = {
   get(k, d = '') { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
@@ -33,6 +33,37 @@ export function useLoad(path, deps = []) {
   }, [path]);
   useEffect(reload, [reload, ...deps]);
   return [state.data, reload, state.error];
+}
+
+// Live updates for pages that show today (Dashboard, Daily attendance). Every 15 seconds the page asks the server a
+// tiny question, "has anything changed?" (GET /live/version), and reloads its data only when the answer moves: a
+// punch arrived or HR changed something. A reload also happens every 5 minutes, because some statuses change with
+// the clock alone (someone becomes late). Nothing is asked while the window is hidden (another tab, minimised);
+// when it is shown again it asks at once.
+export function useLive(onChange, { every = 15000, fullEvery = 300000 } = {}) {
+  const cb = useRef(onChange);
+  cb.current = onChange;
+  useEffect(() => {
+    let last = null, lastFull = Date.now(), timer = null, busy = false, gone = false;
+    const visible = () => document.visibilityState === 'visible';
+    const check = async () => {
+      clearTimeout(timer);
+      if (gone || busy || !visible()) return;
+      busy = true;
+      try {
+        const v = await api('/live/version');
+        const changed = last !== null && v.version !== last, due = Date.now() - lastFull >= fullEvery;
+        last = v.version;
+        if (changed || due) { lastFull = Date.now(); cb.current(); }
+      } catch { /* not reachable now: the page keeps what it shows and the next check tries again */ }
+      busy = false;
+      if (!gone && visible()) timer = setTimeout(check, every);
+    };
+    const onShow = () => (visible() ? check() : clearTimeout(timer));
+    document.addEventListener('visibilitychange', onShow);
+    check();
+    return () => { gone = true; clearTimeout(timer); document.removeEventListener('visibilitychange', onShow); };
+  }, [every, fullEvery]);
 }
 
 // ---------- Language, Ethiopian calendar and Ethiopian clock ----------

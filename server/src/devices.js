@@ -148,9 +148,16 @@ export function stateOf(dev, s, win, now = new Date()) {
   if (!dev.last_sync_at) return 'never';
   const quiet = now - new Date(dev.last_sync_at), limit = +s.device_alert_min * 60000;
   if (!(limit > 0) || quiet <= limit) return 'online';
-  // A reader that sends a regular sign of life (heartbeats, or the ZKTeco polling) is offline as soon as that stops.
+  // A reader that sends a regular sign of life (heartbeats, the ZKTeco polling, or the office relay) is offline as
+  // soon as that stops during working hours. Outside them it is "idle": the office relay computer is switched off
+  // at night and on days off, which is not a fault (it used to raise a false alarm every night). If it is still
+  // silent once the working day has started, the alarm comes then.
   const beats = dev.last_heartbeat_at && new Date(dev.last_sync_at) - new Date(dev.last_heartbeat_at) < 864e5;
-  if (beats) return 'offline';
+  if (beats) {
+    if (!win) return 'idle';
+    const m = local(now).min;
+    return m >= win.start && m <= win.end + 60 ? 'offline' : 'idle';
+  }
   // A reader that speaks only when someone punches: silence is a fault only once people should have arrived.
   if (!win) return 'idle';
   const l = local(now), since = local(dev.last_sync_at);

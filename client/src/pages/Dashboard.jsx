@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useLoad, usePrefs, Avatar, Chip, Icon, Empty, ErrorNote, nowMin, hours, minOf, onBreak, STATUS, FLAG_TEXT, fold } from '../lib.jsx';
+import { useLoad, useLive, usePrefs, Avatar, Chip, Icon, Empty, ErrorNote, nowMin, hours, minOf, onBreak, STATUS, FLAG_TEXT, fold } from '../lib.jsx';
 import { SERIES, WAITING, StackedDays, Arrivals, Legend, CountUp, Donut, Sparkline, WeekdayBars } from '../charts.jsx';
 import { FixRecord } from './Team.jsx';
 import { LOOK, vis, StatusChip, ReaderBanner, readerBehind as isBehind } from '../status.jsx';
@@ -237,8 +237,8 @@ export default function Dashboard({ user }) {
   const [d, reload, error] = useLoad(`/dashboard/team?days=${days}&department_id=${dept}`);
   const [updated, setUpdated] = useState(new Date());
   const refresh = () => { reload(); setUpdated(new Date()); };
-  // Live: refresh every minute while the page is open.
-  useEffect(() => { const id = setInterval(refresh, 60000); return () => clearInterval(id); }, [reload]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // Live: reloads within about 15 seconds of a new punch or an HR change, not every minute (see useLive).
+  useLive(refresh);
   // Sparklines: the last 14 days whatever period is chosen, counted from the status board (days with no working
   // record, such as Sundays and holidays, are skipped like in the per-day chart).
   const spark = useMemo(() => {

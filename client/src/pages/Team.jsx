@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, useLoad, usePrefs, Page, Modal, Avatar, Field, ErrorNote, Empty, useAction, todayISO, Tabs, Icon, FLAG_TEXT, hours, minOf, nowMin, onBreak, fold } from '../lib.jsx';
+import { api, useLoad, useLive, usePrefs, Page, Modal, Avatar, Field, ErrorNote, Empty, useAction, todayISO, Tabs, Icon, FLAG_TEXT, hours, minOf, nowMin, onBreak, fold } from '../lib.jsx';
 import { LOOK, vis, StatusChip, ReaderBanner } from '../status.jsx';
 
 // ---------- Daily attendance: HR's register of one day, and the week as coloured squares ----------
@@ -104,6 +104,8 @@ function DayView({ user, tabs, dept, setDept }) {
   const { fmtDate, fmtTime, clock } = usePrefs();
   const [date, setDate] = useState(todayISO());
   const [d, reload, error] = useLoad(`/attendance/day?date=${date}&department_id=${dept}`);
+  // New punches and HR changes show within about 15 seconds (see useLive).
+  useLive(reload);
   const [only, setOnly] = useState('');
   const [find, setFind] = useState('');
   const [sort, setSort] = useState(['name', 1]);
