@@ -13,6 +13,8 @@ export const q1 = async (text, params = []) => (await q(text, params))[0] || nul
 // Default rules; HR changes them in Settings.
 export const DEFAULT_SETTINGS = {
   grace_min: '10',            // minutes after start before a check-in is late
+  break_grace_min: '10',      // a break may run this many minutes over (or return this late) before it shows as long
+  leave_window_min: '60',     // a last punch from this many minutes before the end of the day is the departure; earlier it is a break
   half_day_min: '120',        // late by this much or more = half day
   early_tolerance_min: '10',
   overtime_min: '30',         // minimum minutes after end that count as overtime

@@ -146,3 +146,7 @@
 ## 21 Dec 2026 — Sidebar clock (branch sidebar-clock, not committed)
 - Live company-time clock card in the sidebar (Ethiopian clock/date when chosen, other-zone note, paused when hidden, hidden on small screens). /setup returns timezone.
 - Verified: server 846/846, client build, browser 21/21.
+
+## 21 Dec 2026 — Break punches at any time (branch break-punches-any-time, not committed)
+- Punches after the first pair out/in at any time (late lunch, 15:00 break); last punch is the departure only within 60 min of the expected end, else On break today / "no break-in or left early?" for HR once the day is over. Late return after the scheduled break end counts in the +N figure. Saturday/no-break days unchanged.
+- Settings: Break grace (default 10, breaks only) and leaving window (default 60 min). Verified: server 892/892, client build. Dry run on a copy of live: 23 of 354 days since 1 Dec would change (11 departure -> HR asked, 12 break figure); live not recalculated (waiting for the user).
