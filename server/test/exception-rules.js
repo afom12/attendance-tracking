@@ -77,9 +77,60 @@ await processDay(b4.id, D1);
 const cleared = (await exceptionsOf(b4, D1))[0];
 check('...switched off again: the exception is cleared by the rules, with a reason', cleared.status === 'resolved' && cleared.resolution === 'cleared' && /No longer applies/.test(cleared.resolution_note), cleared);
 
+// ---------- Breaks at any time of day (saved days) ----------
+const hmOf = d => d && new Date(new Date(d).getTime() + 3 * 36e5).toISOString().slice(11, 16);
+const lb = await mk('Late Break'), ob = await mk('Out At 13:10'), pb = await mk('Afternoon Break');
+await push([[lb, D1, '08:40'], [lb, D1, '13:10'], [lb, D1, '14:12'], [lb, D1, '17:35'],
+  [ob, D1, '08:40'], [ob, D1, '13:10'],
+  [pb, D1, '08:40'], [pb, D1, '15:00'], [pb, D1, '15:40'], [pb, D1, '17:35']]);
+let a = await dayOf(lb, D1);
+check('a late break (13:10-14:12) is saved as break-out and break-in, back 42 min late', hmOf(a.break_out) === '13:10' && hmOf(a.break_in) === '14:12' && hmOf(a.check_out) === '17:35' && a.long_break_min === 42 && await kinds(lb, D1) === '', a);
+a = await dayOf(ob, D1);
+check('check-in and a 13:10 punch only, day over: no departure, break-out kept, HR asked', !a.check_out && hmOf(a.break_out) === '13:10' && a.flag === 'missing_out' && await kinds(ob, D1) === 'missing_break_in,missing_out', a);
+a = await dayOf(pb, D1);
+check('a 15:00-15:40 afternoon break is a break, not a departure', hmOf(a.break_out) === '15:00' && hmOf(a.break_in) === '15:40' && hmOf(a.check_out) === '17:35' && a.long_break_min === 0, a);
+c = await computeDay(ob.id, D1, null, { now: at(D1, '14:00') });
+check('the same day seen at 14:00: On break, nothing raised', !c.r.check_out && c.r.break_out && !c.r.break_in && !c.closed && c.issues.length === 0, c.r);
+// Double presses (under a minute apart) count once.
+const dp = await mk('Double Presser');
+for (const t of ['08:40:00', '08:40:40', '13:05:00', '13:05:30', '14:00:00', '14:00:50', '17:35:00', '17:35:10'])
+  await q("INSERT INTO punches (device_id, fingerprint_id, employee_id, punched_at, source) VALUES ($1,$2,$3,$4,'device')", [dev.id, fp(dp), dp.id, new Date(at(D1, t.slice(0, 5)).getTime() + +t.slice(6) * 1000)]);
+await processDay(dp.id, D1);
+a = await dayOf(dp, D1);
+check('double presses: one arrival, one break 13:05-14:00, one departure', hmOf(a.check_in) === '08:40' && hmOf(a.break_out) === '13:05' && hmOf(a.break_in) === '14:00' && hmOf(a.check_out) === '17:35' && a.break_count === 1 && await kinds(dp, D1) === '', a);
+// Saturday: 08:45-12:30 with no break.
+let SAT = addDays(today, -7); while (wd(SAT) !== 6) SAT = addDays(SAT, -1);
+const sp6 = await mk('Saturday Person');
+await push([[sp6, SAT, '08:40'], [sp6, SAT, '12:35']]);
+a = await dayOf(sp6, SAT);
+check('Saturday (no break): 08:40 and 12:35 are arrival and departure', hmOf(a.check_out) === '12:35' && !a.break_out && await kinds(sp6, SAT) === '', a);
+// Part-time, and someone whose own break is at 15:00-15:30 (Employees > working days).
+const ptm = await mk('Part Time'), own = await mk('Own Break');
+await call('PUT', `/api/employees/${ptm.id}/schedule`, { days: [{ weekday: wd(D1), start: '13:00', end: '17:00' }] });
+await call('PUT', `/api/employees/${own.id}/schedule`, { days: [1, 2, 3, 4, 5].map(w => ({ weekday: w, start: '08:45', end: '17:30', break_start: '15:00', break_end: '15:30' })) });
+await push([[ptm, D1, '13:00'], [ptm, D1, '15:00'], [ptm, D1, '15:20'], [ptm, D1, '17:05'],
+  [own, D1, '08:40'], [own, D1, '15:00'], [own, D1, '16:10'], [own, D1, '17:35']]);
+a = await dayOf(ptm, D1);
+check('part-time 13:00-17:00: a 15:00-15:20 break and the departure at 17:05', hmOf(a.break_out) === '15:00' && hmOf(a.break_in) === '15:20' && hmOf(a.check_out) === '17:05' && a.status === 'present', a);
+a = await dayOf(own, D1);
+check('own break 15:00-15:30: 15:00-16:10 is a break 40 min over theirs', hmOf(a.break_out) === '15:00' && hmOf(a.check_out) === '17:35' && a.long_break_min === 40, a);
+
+// The two break settings, through Settings, on a saved day.
+const ws = await mk('Window Setting');
+await call('PUT', '/api/settings', { leave_window_min: '30', break_grace_min: '0' });
+const st = await call('GET', '/api/settings');
+await push([[ws, D1, '08:40'], [ws, D1, '12:30'], [ws, D1, '13:35'], [ws, D1, '16:50']]);
+a = await dayOf(ws, D1);
+check('settings saved (leaving window 30, break grace 0): 16:50 is a break, the 5 min over shows +5', st.leave_window_min === '30' && st.break_grace_min === '0' && !a.check_out && a.long_break_min === 5 && hmOf(a.break_in) === '13:35', a);
+await call('PUT', '/api/settings', { leave_window_min: '60', break_grace_min: '10' });
+await processDay(ws.id, D1);
+a = await dayOf(ws, D1);
+check('back to 60 and 10: 16:50 is the departure, the 5 min is within the break grace', hmOf(a.check_out) === '16:50' && a.long_break_min === 0, a);
+check('the break grace must be a number of minutes', (await call('PUT', '/api/settings', { break_grace_min: 'x' })).status === 400, null);
+
 // ---------- Unusual days ----------
 const u1 = await mk('Long Day'), u2 = await mk('Short Day'), u3 = await mk('Night Punch');
-await push([[u1, D1, '06:00'], [u1, D1, '19:30'], [u2, D1, '08:45'], [u2, D1, '10:00'], [u3, D1, '04:30'], [u3, D1, '08:45'], [u3, D1, '12:00']]);
+await push([[u1, D1, '06:00'], [u1, D1, '19:30'], [u2, D1, '16:10'], [u2, D1, '17:25'], [u3, D1, '04:30'], [u3, D1, '08:45'], [u3, D1, '12:00']]);
 check('13.5 hours from arrival to departure: unusually long day', await kinds(u1, D1) === 'long_day', await exceptionsOf(u1, D1));
 check('75 minutes worked on a full working day: unusually short day', await kinds(u2, D1) === 'short_day', await exceptionsOf(u2, D1));
 check('a punch at 04:30 outside working hours: punch at night', (await kinds(u3, D1)).split(',').includes('night_punch'), await exceptionsOf(u3, D1));

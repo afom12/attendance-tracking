@@ -5,6 +5,8 @@ import { EthiopianHolidays } from './Hr.jsx';
 
 const RULES = [
   ['grace_min', 'Grace period (minutes after start before a check-in is late)'],
+  ['break_grace_min', 'Break grace (minutes a break may run over, or the return be late, before it shows as a long break)'],
+  ['leave_window_min', 'A punch counts as leaving from this many minutes before the end of the day (earlier: a break)'],
   ['half_day_min', 'Late by this many minutes or more counts as a half day'],
   ['early_tolerance_min', 'Leaving this many minutes early is still on time'],
   ['overtime_min', 'Minimum minutes after end of day that count as overtime'],

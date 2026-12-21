@@ -123,8 +123,8 @@ function WorkingDays({ emp, onSaved }) {
   return (
     <div className="form">
       <label className="check"><input type="radio" checked={!own} onChange={() => pick(false)} /> Works the company's normal days</label>
-      <label className="check"><input type="radio" checked={own} onChange={() => pick(true)} /> Works only some days, like a part-time instructor</label>
-      {own && <><DaysEditor days={days} onChange={d => { setDays(d); setSaved(false); }} /><p className="hint">On the other days this person is never marked absent. Annual leave is reduced in proportion.</p></>}
+      <label className="check"><input type="radio" checked={own} onChange={() => pick(true)} /> Has their own days, hours or break time, like a part-time instructor or someone whose break is at 15:00</label>
+      {own && <><DaysEditor days={days} onChange={d => { setDays(d); setSaved(false); }} /><p className="hint">On the other days this person is never marked absent. Annual leave is reduced in proportion when they work fewer days than the company. Breaks are judged against the break time set here.</p></>}
       <ErrorNote>{act.error}</ErrorNote>
       <div className="inline"><button className="primary" onClick={save} disabled={act.busy}>Save working days</button>{saved && <span className="ok">Saved</span>}</div>
     </div>

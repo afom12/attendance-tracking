@@ -14,21 +14,21 @@ export async function scheduleFor(empId, date) {
 }
 
 // Breaks. The reader only records times, so the order of a day's punches says what each one is:
-// the first is the arrival, the last is the departure, and those in between go out and come back in pairs.
-// Two cases need the schedule's break:
-// - a last punch soon after the break ends (up to BREAK_RETURN_MIN later) is someone back from the break,
-//   not someone going home at 13:30; they have not left yet, or forgot to punch out;
-// - before the working day is over, a second punch around the break is someone at the break, not gone home.
-export const BREAK_RETURN_MIN = 60, BREAK_NEAR_MIN = 30;
-export function splitPunches(times, sched, { dayOver = true } = {}) {
+// the first is the arrival, the punches after it go out and come back in pairs (a break at any time of day:
+// at lunch, late, or in the afternoon), and the last is the departure only when it is near the end of the day.
+// A last punch earlier than leave_window_min (setting, default 60) before the expected end is someone going out who has not come
+// back yet: today they are on break; once the day is over HR is asked (no return punched, or left early?)
+// instead of the system guessing that they went home.
+// A day with no break in its schedule (Saturday, afternoon leave) keeps the plain reading: the last punch
+// is the departure. So does a day off, a holiday or a day of leave (pass sched = null).
+export const LEAVE_WINDOW_MIN = 60;
+export function splitPunches(times, sched, s = null) {
   const none = { inAt: times[0] ?? null, outAt: times.length > 1 ? times.at(-1) : null, breaks: [] };
   if (times.length < 2) return none;
   const hasBreak = sched && sched.break_start != null && sched.end_min > sched.break_end;
-  const lastMin = local(times.at(-1)).min;
-  let middle, outAt;
-  if (hasBreak && times.length >= 3 && lastMin <= sched.break_end + BREAK_RETURN_MIN) { middle = times.slice(1); outAt = null; }
-  else if (hasBreak && times.length === 2 && !dayOver && lastMin >= sched.break_start - BREAK_NEAR_MIN && lastMin <= sched.break_end) { middle = times.slice(1); outAt = null; }
-  else { middle = times.slice(1, -1); outAt = times.at(-1); }
+  const window = s?.leave_window_min != null && s.leave_window_min !== '' ? +s.leave_window_min : LEAVE_WINDOW_MIN;
+  const leaving = !hasBreak || local(times.at(-1)).min >= sched.end_min - window;
+  const middle = leaving ? times.slice(1, -1) : times.slice(1), outAt = leaving ? times.at(-1) : null;
   const breaks = [];
   for (let i = 0; i < middle.length; i += 2) breaks.push({ out: middle[i], in: middle[i + 1] ?? null });
   return { inAt: times[0], outAt, breaks };
@@ -44,10 +44,14 @@ export function breakFigures(breaks, sched, s) {
     const overlap = b => { const o = local(b.out).min, i = b.in ? local(b.in).min : o + 1; return Math.min(i, sched.break_end) - Math.max(o, sched.break_start); };
     main = breaks.reduce((best, b) => overlap(b) > overlap(best) ? b : best);
   }
+  // Over by: how much longer than the scheduled break it was, or, for a break that began before the scheduled
+  // one ended (the lunch break, taken late), how late the return was. A break taken at another time of day
+  // (in the afternoon) is measured by its length only.
   const allowed = sched && sched.break_start != null ? sched.break_end - sched.break_start : 0;
-  const long = main?.in ? span(main) - allowed : 0;
+  const lateBack = main?.in && sched?.break_start != null && local(main.out).min < sched.break_end ? local(main.in).min - sched.break_end : 0;
+  const long = main?.in ? Math.max(span(main) - allowed, lateBack) : 0;
   return { break_out: main?.out ?? null, break_in: main?.in ?? null, break_min: away,
-           long_break_min: long > +(s?.grace_min ?? 0) ? long : 0, break_count: breaks.length };
+           long_break_min: long > +(s?.break_grace_min ?? 10) ? long : 0, break_count: breaks.length };
 }
 
 // The breaks punched between an arrival and a departure HR typed in: the real punches strictly between
@@ -167,7 +171,7 @@ export async function computeDay(empId, date, s, opts = {}) {
   if (loneLeaving) {
     r = { check_in: null, check_out: times[0], status: 'present', late_min: 0, early_min: 0, worked_min: 0, overtime_min: 0, flag: null };
   } else if (times.length) {
-    const split = splitPunches(times, sched, { dayOver });
+    const split = splitPunches(times, holiday || leave ? null : sched, s);
     breaks = split.breaks;
     r = computeRecord({ inAt: split.inAt, outAt: split.outAt, sched, holiday, leave, dayOver: closed && !waiting, s, breaks });
   } else {

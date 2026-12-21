@@ -66,11 +66,14 @@ export function detectIssues({ r, times, sources = [], sched, ctx, s, loneLeavin
   if (loneLeaving) add('missing_in', { missing: ['check_in'] });
   else if (r.check_in && !r.check_out) add('missing_out', { missing: ['check_out'] });
 
-  // A break with only one side punched. The reader cannot say which side it was, so the time decides:
+  // A break with only one side punched. When it is the day's last punch (no departure after it) it is a going
+  // out with no return: no break-in, or the person left early; with missing_out above, HR enters what happened.
+  // Between an arrival and a departure the reader cannot say which side it was, so the time decides:
   // nearer the end of the scheduled break it is a return with no going out, otherwise a going out with no return.
   for (const b of breaks) {
     if (b.in) continue;
-    const m = min(b.out), back = sched?.break_start != null && Math.abs(m - sched.break_end) < Math.abs(m - sched.break_start);
+    const m = min(b.out), last = !r.check_out && b === breaks.at(-1);
+    const back = !last && sched?.break_start != null && Math.abs(m - sched.break_end) < Math.abs(m - sched.break_start);
     add(back ? 'missing_break_out' : 'missing_break_in', { missing: [back ? 'break_out' : 'break_in'], punches: [b.out] });
   }
   // No break punches at all, only when the company requires them and the day ran across the scheduled break.

@@ -210,7 +210,7 @@ function DayView({ user, tabs, dept, setDept }) {
 // The problem a correction answers, shown at the top of the form.
 const EXCEPTION = {
   missing_in: 'Missing check-in: there is a departure but no arrival for this day. Enter the verified check-in time.',
-  missing_out: 'Missing check-out: the person arrived but no departure was recorded. Enter the verified check-out time.',
+  missing_out: 'Missing check-out: the person arrived but no departure was recorded. Enter the verified check-out time. If they went out and nothing was punched after, either they came back (enter the break-in too) or they left early.',
   missing_break_out: 'Missing break-out: a return from the break was punched, going out was not.',
   missing_break_in: 'Missing break-in: going out for the break was punched, the return was not.',
   missing_break: 'No break punches on a day the break should be punched.',

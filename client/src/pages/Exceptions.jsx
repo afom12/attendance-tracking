@@ -39,7 +39,9 @@ const dur = m => m == null ? '' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h
 function sentence(x, fmtTime) {
   const e = x.expected, t = fmtTime, d = x.detail || {};
   switch (x.kind) {
-    case 'missing_out': return `Arrived ${t(x.check_in)}; no check-out recorded${e?.working ? `. Expected until ${minToHHMM(e.end_min)}` : ''}.`;
+    case 'missing_out': return x.break_out && !x.break_in
+      ? `Arrived ${t(x.check_in)}, went out at ${t(x.break_out)} and punched nothing after: no break-in recorded, or left early?${e?.working ? ` Expected until ${minToHHMM(e.end_min)}.` : ''}`
+      : `Arrived ${t(x.check_in)}; no check-out recorded${e?.working ? `. Expected until ${minToHHMM(e.end_min)}` : ''}.`;
     case 'missing_in': return `Left ${t(x.check_out)}; no check-in recorded${e?.working ? `. Expected from ${minToHHMM(e.start_min)}` : ''}.`;
     case 'missing_break_in': return `Went out at ${t(d.punches?.[0])}; no return punched.`;
     case 'missing_break_out': return `Came back at ${t(d.punches?.[0])}; going out was not punched.`;
