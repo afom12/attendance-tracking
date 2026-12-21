@@ -154,7 +154,7 @@ export async function verifyNow() {
 }
 
 const tellAdmins = async (title, body, key) => {
-  for (const a of await q("SELECT id FROM employees WHERE role = 'admin' AND active")) await notify(a.id, title, body, { key, link: '/settings?tab=Backups' });
+  for (const a of await q("SELECT id FROM employees WHERE role IN ('admin', 'it_admin') AND active")) await notify(a.id, title, body, { key, link: '/settings?tab=Backups' });
 };
 // Called by the 10-minute scheduler: the first run of each day makes the backup, and once a week
 // (Sunday, or when it has never been done) the newest backup is restored as a test.

@@ -14,8 +14,10 @@ export async function deviceLog(deviceId, level, code, message, detail = null, {
   await q('INSERT INTO device_log (device_id, level, code, message, detail) VALUES ($1,$2,$3,$4,$5)', [deviceId, level, code, message, detail && JSON.stringify(detail)]);
   if (level === 'error') await q('UPDATE devices SET last_error=$2, last_error_at=now() WHERE id=$1', [deviceId, message]);
 }
-const tellHr = async (title, body, key) => {
-  for (const h of await q("SELECT id FROM employees WHERE role IN ('hr', 'admin') AND active")) await notify(h.id, title, body, { key, link: '/settings?tab=Devices' });
+// Reader problems go to IT (who looks after the readers) and the administrator. HR sees the effect on the
+// Dashboard ("waiting for the reader") without being sent to a settings page it cannot open.
+export const tellHr = async (title, body, key) => {
+  for (const h of await q("SELECT id FROM employees WHERE role IN ('it_admin', 'admin') AND active")) await notify(h.id, title, body, { key, link: '/settings?tab=Devices' });
 };
 const stamp = d => { const l = local(d); return `${String(Math.floor(l.min / 60)).padStart(2, '0')}:${String(l.min % 60).padStart(2, '0')} on ${l.date}`; };
 const span = ms => { const m = Math.round(ms / 60000); return m < 90 ? `${m} minutes` : m < 2880 ? `${Math.round(m / 60)} hours` : `${Math.round(m / 1440)} days`; };

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, useLoad, usePrefs, Page, Drawer, Field, ErrorNote, Empty, useAction, todayISO } from '../lib.jsx';
+import { api, useLoad, usePrefs, Page, Drawer, Field, ErrorNote, Empty, useAction, todayISO, isHrRole, isTechRole } from '../lib.jsx';
 import { DaysEditor, toDays, fromDays } from './Employees.jsx';
 import { EthiopianHolidays } from './Hr.jsx';
 
@@ -16,26 +16,33 @@ const RULES = [
   ['approval_reminder_days', 'Chase a request that has waited this many days for a decision (0 = never)'],
   ['carry_over_max_days', 'Unused annual leave days that move into the next year (0 = none)'],
   ['permission_max_hours', 'The longest permission for a few hours off, in hours (0 = no limit)'],
-  ['device_alert_min', 'Tell HR when a fingerprint reader has been silent for this many minutes (0 = never)'],
+];
+// Reader rules are technical: IT changes them on the Fingerprint readers page.
+const READER_RULES = [
+  ['device_alert_min', 'Tell IT when a fingerprint reader has been silent for this many minutes (0 = never)'],
   ['device_clock_tolerance_min', 'Refuse a punch dated more than this many minutes in the future (the reader clock is wrong)'],
   ['device_max_age_days', 'Refuse a punch from a reader that is older than this many days (0 = no limit; the file import has no limit)'],
 ];
+const RULE_CHECKS = [
+  ['overtime_needs_approval', 'Overtime counts only after it is approved'],
+  ['annual_extra_day_every_2_years', 'Add 1 annual leave day for every 2 further years of service'],
+  ['annual_leave_during_probation', 'People on probation may ask for annual leave'],
+  ['annual_prorate_first_year', 'In the year someone starts, give annual leave only for the months worked'],
+];
 
-function Rules() {
+// Only the settings shown are sent, so HR and IT each save their own part.
+function Rules({ rules = RULES, checks = RULE_CHECKS }) {
   const [s, reload] = useLoad('/settings');
   const [f, setF] = useState(null);
   const [saved, setSaved] = useState(false);
   const act = useAction();
   if (s && !f) setF(s);
   if (!f) return null;
-  const save = e => { e.preventDefault(); act.run(async () => { await api('/settings', { method: 'PUT', body: f }); reload(); setSaved(true); }); };
+  const save = e => { e.preventDefault(); act.run(async () => { await api('/settings', { method: 'PUT', body: Object.fromEntries([...rules, ...checks].map(([k]) => [k, f[k]])) }); reload(); setSaved(true); }); };
   return (
     <form onSubmit={save} className="form narrow">
-      {RULES.map(([k, label]) => <Field key={k} label={label}><input type="number" min="0" value={f[k]} onChange={e => { setSaved(false); setF({ ...f, [k]: e.target.value }); }} required /></Field>)}
-      <label className="check"><input type="checkbox" checked={f.overtime_needs_approval === 'true'} onChange={e => { setSaved(false); setF({ ...f, overtime_needs_approval: String(e.target.checked) }); }} /> Overtime counts only after it is approved</label>
-      <label className="check"><input type="checkbox" checked={f.annual_extra_day_every_2_years === 'true'} onChange={e => { setSaved(false); setF({ ...f, annual_extra_day_every_2_years: String(e.target.checked) }); }} /> Add 1 annual leave day for every 2 further years of service</label>
-      <label className="check"><input type="checkbox" checked={f.annual_leave_during_probation === 'true'} onChange={e => { setSaved(false); setF({ ...f, annual_leave_during_probation: String(e.target.checked) }); }} /> People on probation may ask for annual leave</label>
-      <label className="check"><input type="checkbox" checked={f.annual_prorate_first_year === 'true'} onChange={e => { setSaved(false); setF({ ...f, annual_prorate_first_year: String(e.target.checked) }); }} /> In the year someone starts, give annual leave only for the months worked</label>
+      {rules.map(([k, label]) => <Field key={k} label={label}><input type="number" min="0" value={f[k]} onChange={e => { setSaved(false); setF({ ...f, [k]: e.target.value }); }} required /></Field>)}
+      {checks.map(([k, label]) => <label key={k} className="check"><input type="checkbox" checked={f[k] === 'true'} onChange={e => { setSaved(false); setF({ ...f, [k]: String(e.target.checked) }); }} /> {label}</label>)}
       <ErrorNote>{act.error}</ErrorNote>
       <div className="row-end">{saved && <span className="ok">Saved</span>}<button className="primary" disabled={act.busy}>Save</button></div>
     </form>
@@ -133,7 +140,7 @@ function Departments({ setup, reload }) {
           {many && <td><select value={d.branch_id || ''} onChange={e => save({ ...d, branch_id: e.target.value || null })} aria-label={`Office of ${d.name}`}>
             <option value="">None</option>{setup.branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</select></td>}
           <td><select value={d.supervisor_id || ''} onChange={e => save({ ...d, supervisor_id: e.target.value || null })} aria-label={`Supervisor of ${d.name}`}>
-            <option value="">None (HR approves)</option>{employees?.filter(e => e.active && e.role !== 'employee').map(e => <option key={e.id} value={e.id}>{e.full_name}</option>)}</select></td></tr>)}</tbody></table>
+            <option value="">None (HR approves)</option>{employees?.filter(e => e.active && !['employee', 'it_admin'].includes(e.role)).map(e => <option key={e.id} value={e.id}>{e.full_name}</option>)}</select></td></tr>)}</tbody></table>
       <form className="inline" onSubmit={e => { e.preventDefault(); save({ name, branch_id: (many ? office : '') || setup.branches[0]?.id }); }}>
         <input placeholder="New department name" value={name} onChange={e => setName(e.target.value)} required />
         {many && <select value={office} onChange={e => setOffice(e.target.value)} aria-label="Office of the new department" required>
@@ -414,6 +421,8 @@ function Devices({ setup }) {
         <input placeholder="Serial number" value={f.serial_no} onChange={e => setF({ ...f, serial_no: e.target.value })} required /><button className="primary" disabled={act.busy}>Add reader</button>
       </form>
       <ErrorNote>{act.error}</ErrorNote>
+      <h2>Reader rules</h2>
+      <Rules rules={READER_RULES} checks={[]} />
       <h2>Import punches from a file</h2>
       <p className="hint">If a reader cannot send punches itself, or it was not connected for a while, export its record and paste it here. One punch per line: fingerprint ID, then date and time, for example <code>101,2026-11-12 08:44:00</code>. Importing the same lines twice is safe.</p>
       <textarea rows="5" value={csv} onChange={e => setCsv(e.target.value)} placeholder="101,2026-11-12 08:44:00" aria-label="Punch lines" />
@@ -437,10 +446,9 @@ function Audit() {
 }
 
 // Is the data safe? When the last backup was made, when one was last restored as a test, and what went wrong if anything.
-function Backups() {
+function Backups({ user }) {
   const { fmtStamp } = usePrefs();
   const [b, reload] = useLoad('/system/backup');
-  const [me] = useLoad('/me');
   const make = useAction(), test = useAction();
   const [done, setDone] = useState('');
   if (!b) return null;
@@ -461,35 +469,38 @@ function Backups() {
       {b.last_error && <ErrorNote>The last backup failed: {b.last_error}</ErrorNote>}
       {b.verify_error && <ErrorNote>The last restore test failed: {b.verify_error}</ErrorNote>}
       <ErrorNote>{make.error || test.error}</ErrorNote>
-      {me?.role === 'admin' && b.enabled && <div className="row-end">{done && <span className="ok">{done}</span>}
+      {isTechRole(user) && b.enabled && <div className="row-end">{done && <span className="ok">{done}</span>}
         <button disabled={make.busy || test.busy || !b.count} onClick={() => { setDone(''); test.run(async () => { const r = await api('/system/backup/verify', { method: 'POST' }); setDone(`Restore test passed: ${r.checked.rows} rows in ${r.checked.tables} tables match`); reload(); }).finally(reload); }}>{test.busy ? 'Testing…' : 'Test the newest backup'}</button>
         <button className="primary" disabled={make.busy || test.busy} onClick={() => { setDone(''); make.run(async () => { await api('/system/backup', { method: 'POST' }); setDone('Backup made'); reload(); }).finally(reload); }}>{make.busy ? 'Backing up…' : 'Back up now'}</button></div>}
     </div>
   );
 }
 
+// The last value says who opens each section: HR policy for HR, technical settings for IT. The administrator
+// opens both. The server refuses the same way, so hiding a section here is a convenience, not the protection.
 const SECTIONS = [
-  ['Working hours', 'The normal working days and times, and recalculating past days', 'Schedule'],
-  ['Attendance rules', 'Grace period, half days, overtime and corrections', 'Rules'],
-  ['Offices', 'Office addresses and the area where phone check-ins count as in the office', 'Offices'],
-  ['Departments', 'Departments and who supervises each one', 'Departments'],
-  ['Holidays', 'Public holidays and company days off', 'Holidays'],
-  ['Leave types', 'Kinds of leave and how many days each gives', 'Leave types'],
-  ['Fingerprint readers', 'Whether each reader is connected, what went wrong, and bringing in records from a file', 'Devices'],
-  ['Backups', 'Whether the records are safely copied, and when that was last tested', 'Backups'],
-  ['Change history', 'Who changed what, and when', 'Audit log'],
+  ['Working hours', 'The normal working days and times, and recalculating past days', 'Schedule', isHrRole],
+  ['Attendance rules', 'Grace period, half days, overtime and corrections', 'Rules', isHrRole],
+  ['Departments', 'Departments and who supervises each one', 'Departments', isHrRole],
+  ['Holidays', 'Public holidays and company days off', 'Holidays', isHrRole],
+  ['Leave types', 'Kinds of leave and how many days each gives', 'Leave types', isHrRole],
+  ['Offices', 'Office addresses and the area where phone check-ins count as in the office', 'Offices', isTechRole],
+  ['Fingerprint readers', 'Reader addresses and logins, whether each one is connected, its log, reader rules, and bringing in records from a file', 'Devices', isTechRole],
+  ['Backups', 'Whether the records are safely copied, and when that was last tested', 'Backups', isTechRole],
+  ['Change history', 'Who changed what, and when', 'Audit log', isTechRole],
 ];
 
-export default function Settings() {
+export default function Settings({ user }) {
   const { t } = usePrefs();
   // A notification can open one section directly: /settings?tab=Backups
   const [tab, setTab] = useState(() => new URLSearchParams(window.location.search).get('tab') || '');
   const [setup, reload] = useLoad('/setup');
   if (!setup) return null;
-  const current = SECTIONS.find(x => x[2] === tab);
+  const mine = SECTIONS.filter(x => x[3](user));
+  const current = mine.find(x => x[2] === tab);
   if (!current) return (
     <Page title={t('Settings')}>
-      <ul className="list">{SECTIONS.map(([title, about, key]) => (
+      <ul className="list">{mine.map(([title, about, key]) => (
         <li key={key} className="click" onClick={() => setTab(key)} onKeyDown={e => e.key === 'Enter' && setTab(key)} tabIndex={0} role="button">
           <div className="grow"><strong>{title}</strong><small>{about}</small></div><span className="chev" aria-hidden="true">›</span>
         </li>))}</ul>
@@ -504,7 +515,7 @@ export default function Settings() {
       {tab === 'Holidays' && <Holidays setup={setup} reload={reload} />}
       {tab === 'Leave types' && <LeaveTypes setup={setup} reload={reload} />}
       {tab === 'Devices' && <Devices setup={setup} />}
-      {tab === 'Backups' && <Backups />}
+      {tab === 'Backups' && <Backups user={user} />}
       {tab === 'Audit log' && <Audit />}
     </Page>
   );

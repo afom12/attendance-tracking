@@ -39,27 +39,42 @@ export const auth = wrap(async (req, res, next) => {
   if (token !== bearer && !['GET', 'HEAD'].includes(req.method) && !sameOrigin(req)) fail(403, 'This request did not come from the attendance system');
   let payload;
   try { payload = jwt.verify(token, SECRET, { algorithms: ['HS256'] }); } catch { fail(401, 'Please log in'); }
-  const u = await q1('SELECT id, employee_no, full_name, role, department_id, shift_id, active, must_change_password, track_attendance, token_version FROM employees WHERE id=$1', [payload.id]);
+  const u = await q1('SELECT id, employee_no, full_name, role, department_id, shift_id, active, login_disabled, must_change_password, track_attendance, token_version FROM employees WHERE id=$1', [payload.id]);
   if (!u || !u.active) fail(401, 'Account is not active');
+  if (u.login_disabled) fail(401, LOGIN_OFF);
   if ((payload.v || 0) !== u.token_version) fail(401, 'Please log in again');
   delete u.token_version;
+  delete u.login_disabled;
   // FR-02: with a temporary password, the only thing a user may do is choose their own.
   if (u.must_change_password && !['/me', '/auth/change-password'].includes(req.path))
     fail(403, 'Choose your own password first');
   req.user = u;
   next();
 });
-export const allow = (...roles) => (req, res, next) => {
+// Refuses everyone whose role is not listed, with a message that says who can do it instead.
+export const only = (message, ...roles) => (req, res, next) => {
   if (roles.includes(req.user.role)) return next();
   // The screens never offer what a role may not do, so a refusal here is worth a line in the audit log.
   audit(req.user, 'denied', 'api', null, null, { method: req.method, path: req.baseUrl + req.path, ip: req.ip }).catch(() => {});
-  next(new HttpError(403, 'You do not have permission for this'));
+  next(new HttpError(403, message));
 };
-export const isHr = u => u.role === 'hr' || u.role === 'admin';
+export const allow = (...roles) => only('You do not have permission for this', ...roles);
 
-// Departments a user may see: all for HR/admin/management, own supervised ones for supervisors.
+// Who does what. HR work (people, attendance, leave, approvals, HR rules) and technical work (readers, offices,
+// backups, the change history, login accounts and roles) are kept apart: an HR officer does the first, an IT
+// admin the second, and the system administrator both. An IT admin may look at everything HR looks at, but
+// never decides a request or changes an attendance record, so that the person who runs the system is not
+// also the person who can quietly change attendance.
+export const ROLES = ['employee', 'supervisor', 'hr', 'it_admin', 'admin', 'management'];
+export const isHr = u => u.role === 'hr' || u.role === 'admin';
+export const isTech = u => u.role === 'it_admin' || u.role === 'admin';
+export const HR_ONLY = 'Only HR can do this. Ask an HR officer.';
+export const IT_ONLY = 'Only IT can change this. Ask the IT admin.';
+export const LOGIN_OFF = 'Your login is switched off. Ask IT to switch it back on.';
+
+// Departments a user may see: all for HR/admin/management/IT admin, own supervised ones for supervisors.
 export async function visibleDepartments(u) {
-  if (isHr(u) || u.role === 'management') return null; // null = all
+  if (isHr(u) || u.role === 'management' || u.role === 'it_admin') return null; // null = all
   const rows = await q('SELECT id FROM departments WHERE supervisor_id=$1', [u.id]);
   return rows.map(r => r.id);
 }

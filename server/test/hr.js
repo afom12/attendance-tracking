@@ -307,7 +307,8 @@ I904,New Admin,,admin,Training,,`;
 r = await imp({ csv: bad, dry_run: true }, martaTk);
 const errs = n => r.rows.find(q => q.line === n)?.errors.join(' | ') || '';
 check('checking a table finds each problem on its line', r.saved === false && r.invalid === 4 && r.valid === 1 && /already used/.test(errs(2)) && /Name is missing/.test(errs(3)) && /not valid/.test(errs(3)) && /Role "boss"/.test(errs(3)) && /not a date/.test(errs(3))
-  && errs(4) === '' && /appears twice/.test(errs(5)) && /Only an administrator/.test(errs(6)), r.rows?.map(q => [q.line, q.errors]));
+  // Marta is HR: since the IT admin role, HR may import employees only, so the admin line is refused as a role only IT gives.
+  && errs(4) === '' && /appears twice/.test(errs(5)) && /Only IT can give a role/.test(errs(6)), r.rows?.map(q => [q.line, q.errors]));
 r = await imp({ csv: bad });
 check('a table with problems saves nothing', r.status === 400 && r.saved === false && !(await call('GET', '/api/employees')).list.some(e => e.employee_no === 'I902'), r.error);
 const good = `Employee ID;Name;Email;Phone;Role;Department;Start date;Fingerprint ID;On probation

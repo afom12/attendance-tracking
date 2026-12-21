@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS departments (
 CREATE TABLE IF NOT EXISTS employees (
   id serial PRIMARY KEY, employee_no text NOT NULL UNIQUE, full_name text NOT NULL,
   email text UNIQUE, phone text,
-  role text NOT NULL DEFAULT 'employee' CHECK (role IN ('employee','supervisor','hr','admin','management')),
+  role text NOT NULL DEFAULT 'employee' CHECK (role IN ('employee','supervisor','hr','it_admin','admin','management')),
   department_id int REFERENCES departments, shift_id int REFERENCES shifts,
   hire_date date, active boolean NOT NULL DEFAULT true, fingerprint_id text UNIQUE,
   password_hash text NOT NULL, must_change_password boolean NOT NULL DEFAULT true,
@@ -214,3 +214,6 @@ CREATE TABLE IF NOT EXISTS request_keys (
   key text PRIMARY KEY, method text NOT NULL, path text NOT NULL, status int, body jsonb,
   created_at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS request_keys_created ON request_keys (created_at);
+-- IT admin can switch a login off without ending the employment (HR's "No longer works here" does that).
+-- The person keeps their records, leave and attendance; they just cannot log in until it is switched back on.
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS login_disabled boolean NOT NULL DEFAULT false;

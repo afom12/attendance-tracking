@@ -1,6 +1,6 @@
 import { Component, Suspense, lazy, useEffect, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { api, store, usePrefs, Field, ErrorNote, useAction, Avatar, Modal, Icon, Brand, PasswordInput, ThemePicker, ConnectionBanner } from './lib.jsx';
+import { api, store, usePrefs, Field, ErrorNote, useAction, Avatar, Modal, Icon, Brand, PasswordInput, ThemePicker, ConnectionBanner, ROLE_LABEL } from './lib.jsx';
 
 // Each page is its own small download, fetched the first time it is opened, so the first visit on a slow line
 // does not wait for screens the person may never open. A download that fails (a dropped connection) is tried
@@ -40,7 +40,8 @@ class PageGuard extends Component {
 const PageSkeleton = () => <section className="page wide"><div className="skeleton" /></section>;
 const Waiting = ({ children }) => <main className="page-wait"><Brand /><p role="status">{children}</p></main>;
 
-const TEAM = ['supervisor', 'hr', 'admin', 'management'], DECIDE = ['supervisor', 'hr', 'admin', 'management'], HR = ['hr', 'admin'];
+// IT admin sees what HR sees (STAFF) but decides nothing (not in DECIDE); the server enforces the same.
+const TEAM = ['supervisor', 'hr', 'it_admin', 'admin', 'management'], DECIDE = ['supervisor', 'hr', 'admin', 'management'], STAFF = ['hr', 'it_admin', 'admin'];
 const NAV = [
   { group: 'Overview', items: [{ to: '/', label: 'Dashboard', icon: 'grid', roles: TEAM }] },
   { group: 'Me', items: [
@@ -54,12 +55,11 @@ const NAV = [
     { to: '/approvals', label: 'Approvals', icon: 'check', roles: DECIDE, count: 'approvals' },
     { to: '/leave-calendar', label: 'Leave calendar', icon: 'calendar', roles: TEAM }] },
   { group: 'HR', items: [
-    { to: '/exceptions', label: 'Exceptions', icon: 'alert', roles: HR, count: 'exceptions' },
-    { to: '/employees', label: 'Employees', icon: 'id', roles: HR, count: 'people' },
+    { to: '/exceptions', label: 'Exceptions', icon: 'alert', roles: STAFF, count: 'exceptions' },
+    { to: '/employees', label: 'Employees', icon: 'id', roles: STAFF, count: 'people' },
     { to: '/reports', label: 'Reports', icon: 'chart', roles: TEAM },
-    { to: '/settings', label: 'Settings', icon: 'sliders', roles: HR }] },
+    { to: '/settings', label: 'Settings', icon: 'sliders', roles: STAFF }] },
 ];
-const ROLE = { employee: 'Employee', supervisor: 'Supervisor', hr: 'HR officer', admin: 'Administrator', management: 'Management' };
 
 function PrefSwitches({ menu }) {
   const { lang, setLang, eth, setEth } = usePrefs();
@@ -190,7 +190,7 @@ export default function App() {
             <button className="link" onClick={logout}><Icon name="logout" />{t('Log out')}</button>
           </div>}
           <button onClick={() => setMeOpen(!meOpen)} aria-expanded={meOpen}>
-            <Avatar name={user.full_name} /><span className="who"><strong>{user.full_name}</strong><small>{tracked ? ROLE[user.role] : 'System account'}</small></span><span className="chev" aria-hidden="true">⋯</span>
+            <Avatar name={user.full_name} /><span className="who"><strong>{user.full_name}</strong><small>{tracked ? t(ROLE_LABEL[user.role] || user.role) : 'System account'}</small></span><span className="chev" aria-hidden="true">⋯</span>
           </button>
         </div>
       </aside>
@@ -210,7 +210,7 @@ export default function App() {
           {can('/employees') && <Route path="/employees" element={<Employees user={user} />} />}
           {can('/leave-calendar') && <Route path="/leave-calendar" element={<LeaveCalendar />} />}
           {can('/reports') && <Route path="/reports" element={<Reports user={user} />} />}
-          {can('/settings') && <Route path="/settings" element={<Settings />} />}
+          {can('/settings') && <Route path="/settings" element={<Settings user={user} />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         </Suspense></PageGuard>

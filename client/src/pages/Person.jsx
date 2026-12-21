@@ -1,11 +1,10 @@
 import { Fragment, useState } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
-import { useLoad, usePrefs, Avatar, Chip, Empty, ErrorNote, hours, todayISO, FLAG_TEXT } from '../lib.jsx';
+import { useLoad, usePrefs, Avatar, Chip, Empty, ErrorNote, hours, todayISO, FLAG_TEXT, ROLE_LABEL } from '../lib.jsx';
 
 // One person's page, opened from the dashboard: who they are, how the last 30 days went, their days,
 // leave and latest punches. Everything comes from endpoints that already check the viewer may see this person.
 
-const ROLE = { employee: 'Employee', supervisor: 'Supervisor', hr: 'HR', admin: 'Administrator', management: 'Management' };
 const EMPLOYMENT = { probation: 'On probation', permanent: 'Permanent', not_confirmed: 'Probation not confirmed' };
 const SOURCE = { device: 'Fingerprint', hikvision: 'Fingerprint', phone: 'Phone, in the office', 'phone-field': 'Phone, outside', import: 'Imported' };
 const addDaysISO = (iso, n) => new Date(Date.parse(iso) + n * 864e5).toISOString().slice(0, 10);
@@ -13,7 +12,7 @@ const addDaysISO = (iso, n) => new Date(Date.parse(iso) + n * 864e5).toISOString
 export default function Person() {
   const { id } = useParams();
   const go = useNavigate();
-  const { fmtDate, fmtTime, fmtStamp } = usePrefs();
+  const { fmtDate, fmtTime, fmtStamp, t: tr } = usePrefs();
   const [to, setTo] = useState(todayISO());
   const [from, setFrom] = useState(addDaysISO(todayISO(), -29));
   const [p, , err] = useLoad(`/employees/${id}/profile`);
@@ -34,7 +33,7 @@ export default function Person() {
           <Avatar name={p.full_name} />
           <div>
             <h1>{p.full_name}</h1>
-            <p className="hint">{[p.employee_no, p.department || 'No department', ROLE[p.role] || p.role].filter(Boolean).join(' · ')}
+            <p className="hint">{[p.employee_no, p.department || 'No department', tr(ROLE_LABEL[p.role] || p.role)].filter(Boolean).join(' · ')}
               {!p.active && ' · No longer working here'}</p>
           </div>
         </div>
@@ -47,7 +46,7 @@ export default function Person() {
             {fact('Employee ID', p.employee_no)}
             {fact('Reader number', p.fingerprint_id)}
             {fact('Department', p.department || 'None yet')}
-            {fact('Role', ROLE[p.role] || p.role)}
+            {fact('Role', tr(ROLE_LABEL[p.role] || p.role))}
             {fact('Employment', EMPLOYMENT[p.employment_status] || p.employment_status)}
             {p.employment_status === 'probation' && fact('Probation ends', p.probation_end && fmtDate(p.probation_end))}
             {fact('Started', p.hire_date && fmtDate(p.hire_date))}
