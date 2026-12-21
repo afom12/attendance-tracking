@@ -142,3 +142,7 @@
 - New role it_admin: reads what HR reads; manages accounts (create, role except admin and own, password, login on/off); readers, offices, backups, change history, reader rules. Never decides requests, fixes records or changes HR rules. HR loses readers, offices, backups, change history, passwords, roles; keeps adding employees (as Employee only). Admin unchanged.
 - Enforced in the API (403 with a plain message, audited as denied); one-time CHECK migration it_admin_role_done; login_disabled column; audit account-created / role-change / reset-password / login-off|on.
 - Verified: server 845/845 checks (14 files, new roles.js 69), client build, browser 21 checks + the expected 403 console line.
+
+## 21 Dec 2026 — Sidebar clock (branch sidebar-clock, not committed)
+- Live company-time clock card in the sidebar (Ethiopian clock/date when chosen, other-zone note, paused when hidden, hidden on small screens). /setup returns timezone.
+- Verified: server 846/846, client build, browser 21/21.
