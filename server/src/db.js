@@ -138,6 +138,18 @@ async function onceOnUpgrade(cq, cq1) {
       VALUES (NULL, 'name-spaces', 'employee', $1, $2, $3)`, [String(f.id), { full_name: f.old }, { full_name: f.clean }]);
     if (fixed.length) console.log(`Extra spaces removed from ${fixed.length} employee name(s); see the audit log (name-spaces).`);
   });
+  // The IT admin role (it_admin). A table created before it existed still has the old list of roles in its
+  // CHECK rule, and CREATE TABLE IF NOT EXISTS does not change an existing table, so the rule is replaced here:
+  // every CHECK on employees that names the role column is dropped and the new one added. Nobody's role
+  // changes and no row is touched; adding the rule checks every existing row against the new list, which
+  // includes all the old roles. A failure rolls the whole start-up step back and the next start tries again.
+  await once('it_admin_role_done', async () => {
+    const old = await cq(`SELECT conname FROM pg_constraint
+      WHERE conrelid = 'employees'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ILIKE '%role%'`);
+    for (const c of old) await cq(`ALTER TABLE employees DROP CONSTRAINT "${c.conname.replace(/"/g, '""')}"`);
+    await cq(`ALTER TABLE employees ADD CONSTRAINT employees_role_check
+      CHECK (role IN ('employee','supervisor','hr','it_admin','admin','management'))`);
+  });
   // Exceptions move to their own table (attendance_exceptions). Nothing is deleted or changed in the old
   // places: attendance.flag, its review_*/resolved_* columns and the audit log stay exactly as they are.
   // Every row copied here is marked origin = 'migrated' and says where it came from.

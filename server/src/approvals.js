@@ -8,7 +8,9 @@
 //   4. Requests from HR officers and administrators go to management and to the other HR people.
 //   5. An approver who has handed over to a stand-in for today is joined by that person (delegation).
 //      Both can decide, so nothing waits if the approver comes back early.
-//   6. If that leaves nobody, management decides. If there is still nobody, the request is refused
+//   6. An IT admin is never an approver: not as a supervisor, not as a stand-in. A department whose
+//      supervisor is an IT admin counts as having no supervisor, so its requests go to HR.
+//   7. If that leaves nobody, management decides. If there is still nobody, the request is refused
 //      when it is sent, with the reason, instead of waiting for ever.
 import { q, q1 } from './db.js';
 import { today, isHr } from './util.js';
@@ -19,7 +21,7 @@ export async function approversOf(empId) {
   const people = (roles) => q(`SELECT id, full_name, role FROM employees WHERE active AND role = ANY($1) AND id <> $2 ORDER BY full_name`, [roles, e.id]);
   const sup = e.supervisor_id && e.supervisor_id !== e.id
     ? await q1(`SELECT s.id, s.full_name, s.role, EXISTS (SELECT 1 FROM leave_requests r WHERE r.employee_id = s.id AND r.status = 'approved'
-          AND r.start_date <= $2 AND r.end_date >= $2) AS away FROM employees s WHERE s.id = $1 AND s.active`, [e.supervisor_id, today()])
+          AND r.start_date <= $2 AND r.end_date >= $2) AS away FROM employees s WHERE s.id = $1 AND s.active AND s.role <> 'it_admin'`, [e.supervisor_id, today()])
     : null;
   const hr = await people(['hr', 'admin']), management = await people(['management']);
   const senior = ['hr', 'admin', 'management'].includes(e.role);
@@ -31,7 +33,7 @@ export async function approversOf(empId) {
   if (!list.length) { list = management; via = 'management'; }
   list = list.map(({ id, full_name }) => ({ id, full_name }));
   if (list.length) {
-    const standIns = await q(`SELECT t.id, t.full_name, f.full_name AS for_name FROM delegations g JOIN employees t ON t.id = g.to_id AND t.active
+    const standIns = await q(`SELECT t.id, t.full_name, f.full_name AS for_name FROM delegations g JOIN employees t ON t.id = g.to_id AND t.active AND t.role <> 'it_admin'
       JOIN employees f ON f.id = g.from_id WHERE g.cancelled_at IS NULL AND g.start_date <= $1 AND g.end_date >= $1 AND g.from_id = ANY($2) ORDER BY g.id`,
       [today(), list.map(x => x.id)]);
     for (const x of standIns) if (x.id !== e.id && !list.some(y => y.id === x.id)) list.push({ id: x.id, full_name: x.full_name, standing_in_for: x.for_name });
@@ -39,9 +41,9 @@ export async function approversOf(empId) {
   return { list, via: list.length ? via : 'none' };
 }
 
-// May this user decide a request from this employee? HR always can, except for their own.
+// May this user decide a request from this employee? HR always can, except for their own. IT admin never can.
 export async function canDecide(user, empId) {
-  if (user.id === +empId) return false;
+  if (user.id === +empId || user.role === 'it_admin') return false;
   if (isHr(user)) return true;
   return (await approversOf(empId)).list.some(a => a.id === user.id);
 }

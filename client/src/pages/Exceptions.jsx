@@ -25,6 +25,8 @@ const RESOLUTION = { corrected: 'Corrected with verified times', correction_appr
 const TABS = [['open', 'Unresolved'], ['review', 'Under review'], ['resolved', 'Resolved']];
 const PAGE = 50;
 const isHr = user => ['hr', 'admin'].includes(user?.role);
+// An IT admin reads exceptions like HR but does not settle them (the server refuses it too).
+const canSettle = user => ['supervisor', 'hr', 'admin'].includes(user?.role);
 
 export const sourceText = s => {
   const [src, device] = String(s || '').split('|');
@@ -134,12 +136,12 @@ function ExceptionPanel({ id, user, onClose, onChanged, onCorrect }) {
             {x.exception_status === 'held' && 'Waiting for the reader data for this day. It is worked out again when the data arrives.'}
             {x.origin === 'migrated' && ' Carried over from the earlier exceptions list.'}
           </small>
-          {active && !own && <div className="actions">
+          {active && !own && canSettle(user) && <div className="actions">
             {isHr(user) && <button className="primary" onClick={() => onCorrect(r, x)}>{NEEDS_TIME.includes(x.kind) ? `Enter the verified ${x.kind === 'missing_in' ? 'check-in' : 'check-out'}` : 'Correct the record'}</button>}
-            {!NEEDS_TIME.includes(x.kind) && accepting !== x.id && <button onClick={() => { setAccepting(x.id); setNote(''); }}>Accept as recorded</button>}
-            {x.exception_status === 'under_review'
+            {canSettle(user) && !NEEDS_TIME.includes(x.kind) && accepting !== x.id && <button onClick={() => { setAccepting(x.id); setNote(''); }}>Accept as recorded</button>}
+            {canSettle(user) && (x.exception_status === 'under_review'
               ? <button className="quiet" onClick={() => review(x, false)} disabled={act.busy}>Back to unresolved</button>
-              : <button className="quiet" onClick={() => review(x, true)} disabled={act.busy}>Mark under review</button>}
+              : <button className="quiet" onClick={() => review(x, true)} disabled={act.busy}>Mark under review</button>)}
           </div>}
           {accepting === x.id && <form className="exc-accept" onSubmit={e => { e.preventDefault(); accept(x); }}>
             <label className="field"><span>Note for the record (optional)</span><input autoFocus value={note} maxLength={500} onChange={e => setNote(e.target.value)} placeholder="For example: agreed with the supervisor" /></label>
@@ -231,7 +233,7 @@ export function Exceptions({ user }) {
   }, [rows, search, kind, category, dept, pattern, grouped]);
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE)), at = Math.min(page, pages - 1);
   const shown = filtered.slice(at * PAGE, (at + 1) * PAGE);
-  const selectable = tab === 'open' || tab === 'review';
+  const selectable = (tab === 'open' || tab === 'review') && canSettle(user);
   const picked = filtered.filter(r => chosen.includes(r.id));
   const toggle = id => setChosen(chosen.includes(id) ? chosen.filter(x => x !== id) : [...chosen, id]);
   const bulk = action => act.run(async () => {

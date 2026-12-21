@@ -151,6 +151,9 @@ const AM = {
   'Hours worked': 'የሥራ ሰዓት', 'From': 'ከ', 'To': 'እስከ', 'Leave type': 'የፈቃድ ዓይነት', 'Request correction': 'እርማት ጠይቅ',
   'Check in by phone': 'በስልክ ግባ', 'Change password': 'የይለፍ ቃል ቀይር', 'Pending': 'በመጠባበቅ ላይ',
   'Approved': 'ጸድቋል', 'Rejected': 'ውድቅ ተደርጓል', 'Cancelled': 'ተሰርዟል', 'Audit log': 'የኦዲት መዝገብ',
+  // Roles
+  'Employee': 'ሠራተኛ', 'Supervisor': 'ተቆጣጣሪ', 'HR officer': 'የሰው ሀብት ባለሙያ', 'IT admin': 'የአይቲ አስተዳዳሪ',
+  'Administrator': 'የሥርዓት አስተዳዳሪ', 'Management': 'ማኔጅመንት', 'Role': 'ሚና',
 };
 const ET_MONTHS = ['Meskerem', 'Tikimt', 'Hidar', 'Tahsas', 'Tir', 'Yekatit', 'Megabit', 'Miyazya', 'Ginbot', 'Sene', 'Hamle', 'Nehase', 'Pagume'];
 const ET_MONTHS_AM = ['መስከረም', 'ጥቅምት', 'ኅዳር', 'ታኅሣሥ', 'ጥር', 'የካቲት', 'መጋቢት', 'ሚያዝያ', 'ግንቦት', 'ሰኔ', 'ሐምሌ', 'ነሐሴ', 'ጳጉሜን'];
@@ -172,6 +175,12 @@ export const minToHHMM = m => m == null ? '' : `${String(Math.floor(m / 60)).pad
 // which a page shows as one; without this, typing the name as shown would find nobody.
 export const fold = v => String(v ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
 export const hours = min => (Math.round(min / 6) / 10).toFixed(1);
+
+// Roles, in the order they are offered. The label is translated with t() where it is shown.
+export const ROLE_LABEL = { employee: 'Employee', supervisor: 'Supervisor', hr: 'HR officer', it_admin: 'IT admin', management: 'Management', admin: 'Administrator' };
+// Who does what (the server enforces the same split, util.js): HR work, technical work, and both for the administrator.
+export const isHrRole = u => ['hr', 'admin'].includes(u?.role);
+export const isTechRole = u => ['it_admin', 'admin'].includes(u?.role);
 
 const Prefs = createContext(null);
 export function PrefsProvider({ children }) {

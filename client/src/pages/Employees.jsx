@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ImportEmployees } from './Hr.jsx';
-import { api, useLoad, usePrefs, Page, Drawer, Tabs, Avatar, Chip, Icon, PasswordInput, Field, ErrorNote, Empty, useAction, minToHHMM, todayISO, WEEKDAYS, fold } from '../lib.jsx';
+import { api, useLoad, usePrefs, Page, Drawer, Tabs, Avatar, Chip, Icon, PasswordInput, Field, ErrorNote, Empty, useAction, minToHHMM, todayISO, WEEKDAYS, fold, ROLE_LABEL, isHrRole, isTechRole } from '../lib.jsx';
 import { LeaveForm } from './Mine.jsx';
 
 const addMonths = (iso, n) => {
@@ -49,7 +49,6 @@ export function DaysEditor({ days, onChange }) {
   </>);
 }
 
-const ROLES = { employee: 'Employee', supervisor: 'Supervisor', hr: 'HR officer', management: 'Management', admin: 'Administrator' };
 
 // Shown after a password is created, so it cannot be missed.
 function PasswordCard({ name, id, password, onDone }) {
@@ -57,33 +56,42 @@ function PasswordCard({ name, id, password, onDone }) {
     <div className="form">
       <p>Give this to <strong>{name}</strong>. They log in with employee ID <strong>{id}</strong> and choose their own password the first time.</p>
       <p className="temp">{password}</p>
-      <p className="hint">Lost it later? Open the employee and choose Password to set a new one at any time.</p>
+      <p className="hint">Lost it later? IT can set a new one at any time (Employees, the person, Login).</p>
       <button className="primary" onClick={onDone}>I have written it down</button>
     </div>
   );
 }
 
+// HR keeps the record of the person; IT keeps the login account (role, Employee ID = login ID, fingerprint ID).
+// HR adds new people as plain employees and cannot change a role; only IT (or the administrator) chooses one.
+// When an IT admin opens an existing person, the HR details are shown but locked. The server applies the same rules.
 function Profile({ emp, setup, user, rules, onSaved }) {
-  const { fmtDate } = usePrefs();
+  const { fmtDate, t } = usePrefs();
   const [f, setF] = useState({ employee_no: '', full_name: '', email: '', phone: '', role: 'employee', department_id: '', hire_date: todayISO(), fingerprint_id: '', job_title: '', password: '', on_probation: true, track_attendance: true, ...emp });
   const months = +(rules?.probation_months || 2);
   const act = useAction();
   const set = k => e => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
   const submit = e => { e.preventDefault(); act.run(async () => onSaved(await api(emp ? `/employees/${emp.id}` : '/employees', { method: emp ? 'PUT' : 'POST', body: f }), f)); };
+  const hrLocked = !!emp && !isHrRole(user);
+  const ownRole = emp && emp.id === user.id && user.role === 'it_admin';
+  const roleLocked = !isTechRole(user) || ownRole || (emp?.role === 'admin' && user.role !== 'admin');
+  const roleHint = !isTechRole(user) ? (emp ? 'Roles are changed by IT.' : 'New people start as employees. IT gives other roles.')
+    : ownRole ? 'You cannot change your own role.' : null;
   return (
     <form onSubmit={submit} className="form">
-      <Field label="Full name"><input value={f.full_name} onChange={set('full_name')} required autoFocus={!emp} /></Field>
+      {hrLocked && <p className="hint">HR keeps these details. You can change the login: role, Employee ID and fingerprint ID.</p>}
+      <Field label="Full name"><input value={f.full_name} onChange={set('full_name')} required autoFocus={!emp} disabled={hrLocked} /></Field>
       <div className="two">
         <Field label="Employee ID"><input value={f.employee_no} onChange={set('employee_no')} required /><small>They log in with this.</small></Field>
         <Field label="Fingerprint ID"><input value={f.fingerprint_id || ''} onChange={set('fingerprint_id')} /><small>Their number on the reader.</small></Field>
-        <Field label="Department"><select value={f.department_id || ''} onChange={set('department_id')}><option value="">None</option>{setup?.departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Field>
-        <Field label="Role"><select value={f.role} onChange={set('role')}>{Object.entries(ROLES).filter(([k]) => k !== 'admin' || user.role === 'admin').map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
-        <Field label="Started work on"><input type="date" value={f.hire_date || ''} onChange={set('hire_date')} /></Field>
-        <Field label="Phone"><input value={f.phone || ''} onChange={set('phone')} /></Field>
+        <Field label="Department"><select value={f.department_id || ''} onChange={set('department_id')} disabled={hrLocked}><option value="">None</option>{setup?.departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Field>
+        <Field label={t('Role')}><select value={f.role} onChange={set('role')} disabled={roleLocked}>{Object.entries(ROLE_LABEL).filter(([k]) => k !== 'admin' || user.role === 'admin' || f.role === 'admin').map(([k, v]) => <option key={k} value={k}>{t(v)}</option>)}</select>{roleHint && <small>{roleHint}</small>}</Field>
+        <Field label="Started work on"><input type="date" value={f.hire_date || ''} onChange={set('hire_date')} disabled={hrLocked} /></Field>
+        <Field label="Phone"><input value={f.phone || ''} onChange={set('phone')} disabled={hrLocked} /></Field>
       </div>
       <div className="two">
-        <Field label="Job position"><input value={f.job_title || ''} onChange={set('job_title')} maxLength={100} placeholder="For example: Accountant" /></Field>
-        <Field label="Email"><input type="email" value={f.email || ''} onChange={set('email')} /></Field>
+        <Field label="Job position"><input value={f.job_title || ''} onChange={set('job_title')} maxLength={100} placeholder="For example: Accountant" disabled={hrLocked} /></Field>
+        <Field label="Email"><input type="email" value={f.email || ''} onChange={set('email')} disabled={hrLocked} /></Field>
       </div>
       {!emp && <Field label="Starting password"><PasswordInput value={f.password} onChange={set('password')} autoComplete="new-password" placeholder="Leave empty to get one made for you" /><small>At least 6 characters. You will see it once more after saving.</small></Field>}
       {!emp && <div>
@@ -92,7 +100,7 @@ function Profile({ emp, setup, user, rules, onSaved }) {
           : 'Untick only for someone who is already permanent, for example moved from another company in the group.'}</small>
       </div>}
       <div>
-        <label className="check"><input type="checkbox" checked={f.track_attendance} onChange={set('track_attendance')} /> Attendance and leave are recorded for this person</label>
+        <label className="check"><input type="checkbox" checked={f.track_attendance} onChange={set('track_attendance')} disabled={hrLocked} /> Attendance and leave are recorded for this person</label>
         <small>{f.track_attendance ? 'They are expected at work on their working days and can ask for leave.'
           : 'Use this for a login that is not a person at work, such as the system administrator account or an owner who does not use the reader. No absences, no leave balance, not counted in reports.'}</small>
       </div>
@@ -155,7 +163,7 @@ function LeaveAdmin({ emp }) {
 const EVENTS = { hired: 'Started work', probation: 'Put on probation', confirmed: 'Confirmed as permanent', left: 'Stopped working here', rejoined: 'Came back to work' };
 
 // Probation, permanent, or no longer here; the decisions that change it; and the full history.
-function Employment({ emp, rules, onChanged }) {
+function Employment({ emp, user, rules, onChanged }) {
   const { fmtDate } = usePrefs();
   const [history, reloadHistory] = useLoad(`/employees/${emp.id}/history`);
   const [reasons] = useLoad('/employees/leaving-reasons');
@@ -204,7 +212,7 @@ function Employment({ emp, rules, onChanged }) {
         {result.probation_end && ` New probation until ${fmtDate(result.probation_end)}.`}
       </p>}
 
-      {!mode && <div className="inline">
+      {!mode && isHrRole(user) && <div className="inline">
         {onProbation && <><button className="primary" onClick={() => start('confirm')}>Confirm as permanent</button>
           <button className="danger" onClick={() => start('reject')}>Do not confirm</button></>}
         {emp.active && !onProbation && <button className="danger" onClick={() => start('leave')}>No longer works here</button>}
@@ -249,6 +257,24 @@ function Employment({ emp, rules, onChanged }) {
   );
 }
 
+// Switch the login off without ending the employment: the person stays on the staff list, keeps their records
+// and leave, and is still expected at work. Only logging in stops. "No longer works here" (HR) is separate.
+function LoginSwitch({ emp, user, onChanged }) {
+  const act = useAction();
+  const [off, setOff] = useState(!!emp.login_disabled);
+  if (emp.id === user.id) return null;
+  const flip = () => act.run(async () => { const r = await api(`/employees/${emp.id}/login`, { method: 'POST', body: { enabled: off } }); setOff(r.login_disabled); onChanged(); });
+  return (
+    <div className="form">
+      <h2 className="sub">Login</h2>
+      <p className={off ? 'warn' : 'hint'}>{off ? `${emp.full_name} cannot log in. Their employment and records are not affected.`
+        : `${emp.full_name} can log in. Switching the login off ends their open sessions at once; their employment, attendance and leave are not affected.`}</p>
+      <ErrorNote>{act.error}</ErrorNote>
+      <div className="inline"><button className={off ? 'primary' : 'danger'} disabled={act.busy} onClick={flip}>{off ? 'Switch login on' : 'Switch login off'}</button></div>
+    </div>
+  );
+}
+
 function SetPassword({ emp, onShow }) {
   const [password, setPassword] = useState('');
   const act = useAction();
@@ -264,6 +290,7 @@ function SetPassword({ emp, onShow }) {
 }
 
 function EmployeePanel({ emp, setup, user, rules, onClose, onChanged }) {
+  const { t } = usePrefs();
   const [tab, setTab] = useState(emp && (emp.employment_status === 'probation' || !emp.active) ? 'Employment' : 'Details');
   const [shown, setShown] = useState(null);     // { name, id, password } after a password is created
   if (shown) return <Drawer title="Password ready" onClose={onClose}><PasswordCard {...shown} onDone={onClose} /></Drawer>;
@@ -272,15 +299,18 @@ function EmployeePanel({ emp, setup, user, rules, onClose, onChanged }) {
       <Profile setup={setup} user={user} rules={rules} onSaved={(r, f) => { onChanged(); setShown({ name: f.full_name, id: f.employee_no, password: r.temp_password }); }} />
     </Drawer>
   );
-  const self = emp.id === user.id;
+  const self = emp.id === user.id, hr = isHrRole(user), tech = isTechRole(user);
+  // HR: the person (details, employment, working days, leave). IT: the login (role, password, login on/off), and
+  // the employment history to read. The administrator: everything.
+  const tabs = ['Details', ...(self ? [] : ['Employment']), ...(hr && emp.track_attendance ? ['Working days', 'Leave'] : []), ...(tech ? ['Login'] : [])];
   return (
-    <Drawer avatar={emp.full_name} title={emp.full_name} subtitle={[ROLES[emp.role], emp.department, !emp.active && 'No longer works here'].filter(Boolean).join(', ')} onClose={onClose}>
-      <Tabs tabs={['Details', ...(self ? [] : ['Employment']), ...(emp.track_attendance ? ['Working days', 'Leave'] : []), 'Password']} value={tab} onChange={setTab} />
-      {tab === 'Details' && <Profile emp={emp} setup={setup} user={user} onSaved={() => { onChanged(); onClose(); }} />}
-      {tab === 'Employment' && <Employment emp={emp} rules={rules} onChanged={onChanged} />}
+    <Drawer avatar={emp.full_name} title={emp.full_name} subtitle={[t(ROLE_LABEL[emp.role] || emp.role), emp.department, !emp.active && 'No longer works here', emp.login_disabled && 'Login switched off'].filter(Boolean).join(', ')} onClose={onClose}>
+      <Tabs tabs={tabs} value={tabs.includes(tab) ? tab : 'Details'} onChange={setTab} />
+      {(tab === 'Details' || !tabs.includes(tab)) && <Profile emp={emp} setup={setup} user={user} onSaved={() => { onChanged(); onClose(); }} />}
+      {tab === 'Employment' && <Employment emp={emp} user={user} rules={rules} onChanged={onChanged} />}
       {tab === 'Working days' && <WorkingDays emp={emp} onSaved={onChanged} />}
       {tab === 'Leave' && <LeaveAdmin emp={emp} />}
-      {tab === 'Password' && <SetPassword emp={emp} onShow={password => setShown({ name: emp.full_name, id: emp.employee_no, password })} />}
+      {tab === 'Login' && <><SetPassword emp={emp} onShow={password => setShown({ name: emp.full_name, id: emp.employee_no, password })} /><LoginSwitch emp={emp} user={user} onChanged={onChanged} /></>}
     </Drawer>
   );
 }
@@ -311,7 +341,7 @@ export default function Employees({ user }) {
   const counts = Object.fromEntries(Object.entries(GROUPS).map(([key, g]) => [key, rows?.filter(r => g.test(r, k)).length || 0]));
   const shown = rows?.filter(r => GROUPS[group].test(r, k) && fold(r.full_name + ' ' + r.employee_no + ' ' + (r.department || '')).includes(fold(find)));
   return (
-    <Page wide title={t('Employees')} hint={rows ? `${counts.active} ${counts.active === 1 ? 'person' : 'people'} working here, ${counts.probation} on probation. Choose a person to change their details, employment, working days, leave or password.` : undefined}
+    <Page wide title={t('Employees')} hint={rows ? `${counts.active} ${counts.active === 1 ? 'person' : 'people'} working here, ${counts.probation} on probation. ${isTechRole(user) && !isHrRole(user) ? 'Choose a person to change their role or login.' : isTechRole(user) ? 'Choose a person to change their details, employment, working days, leave, role or login.' : 'Choose a person to change their details, employment, working days or leave.'}` : undefined}
       actions={<><button onClick={() => setImporting(true)}><Icon name="users" />Add many</button><button className="primary" onClick={() => setOpenId(null)}><Icon name="plus" />Add an employee</button></>}>
       <div className="filters" role="tablist">
         {Object.entries(GROUPS).map(([key, g]) => <button key={key} role="tab" aria-selected={group === key} className={(group === key ? 'on' : '') + (key === 'attention' && counts.attention ? ' alert' : '')}
@@ -326,13 +356,14 @@ export default function Employees({ user }) {
               <li key={r.id} className={'click' + (r.active ? '' : ' muted')} onClick={() => setOpenId(r.id)} onKeyDown={e => e.key === 'Enter' && setOpenId(r.id)} tabIndex={0} role="button">
                 <Avatar name={r.full_name} />
                 <div className="grow"><strong>{r.full_name}</strong>
-                  <small>{[r.department, r.role !== 'employee' && ROLES[r.role], r.custom_days > 0 && `${r.custom_days} days a week`].filter(Boolean).join(', ') || 'No department'}
+                  <small>{[r.department, r.role !== 'employee' && t(ROLE_LABEL[r.role] || r.role), r.custom_days > 0 && `${r.custom_days} days a week`].filter(Boolean).join(', ') || 'No department'}
                     {!r.active && ` · Left ${r.left_on ? fmtDate(r.left_on) : ''}${r.left_reason ? `, ${r.left_reason.toLowerCase()}` : ''}`}</small>
-                  {(p || !r.track_attendance || (r.active && (r.absent_streak >= k.absent || !r.fingerprint_id))) && <span className="tags">
+                  {(p || !r.track_attendance || (r.active && r.login_disabled) || (r.active && (r.absent_streak >= k.absent || !r.fingerprint_id))) && <span className="tags">
                     {p && <span className={'tag ' + p.tone}>{p.text}</span>}
                     {r.active && r.absent_streak >= k.absent && <span className="tag bad">Absent {r.absent_streak} days in a row</span>}
                     {r.active && r.track_attendance && !r.fingerprint_id && <span className="tag warn">No fingerprint ID</span>}
                     {!r.track_attendance && <span className="tag">System account, attendance not recorded</span>}
+                    {r.active && r.login_disabled && <span className="tag warn">Login switched off</span>}
                   </span>}</div>
                 <div className="side">
                   {r.annual && <span className="time" title={`${r.leave_taken} days of leave taken this year (all types)`}>{r.annual.remaining} of {r.annual.entitled} leave days left</span>}
