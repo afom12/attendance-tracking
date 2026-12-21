@@ -417,3 +417,16 @@ main.login { padding: 0; }
 @media (max-width: 900px) { .conn { top: 3.6rem; margin-top: -.5rem; } }
 .page-wait { display: grid; place-items: center; min-height: 100vh; gap: 1rem; color: var(--soft); }
 .page-wait .brand { justify-content: center; }
+
+/* Sidebar clock (lib.jsx SidebarClock): a small card above the account, in the sidebar's own colours. */
+.side-clock { margin-top: 1rem; padding: .75rem .85rem .7rem; border: 1px solid var(--side-line); border-radius: 12px; background: var(--side-2); color: var(--side-ink); }
+.side-clock p { margin: 0; }
+.side-clock .lbl { display: flex; align-items: center; gap: .4rem; font-size: .74rem; font-weight: 550; color: var(--side-soft); }
+.side-clock .lbl svg.i { width: .9rem; height: .9rem; }
+.side-clock time { display: block; margin: .3rem 0 .15rem; font: 700 1.65rem/1.15 var(--display); font-variant-numeric: tabular-nums; letter-spacing: -.01em; color: #fff; white-space: nowrap; }
+.side-clock time small { font: 600 .78rem var(--body); color: var(--side-soft); letter-spacing: 0; }
+.side-clock .date { font-size: .78rem; color: var(--side-soft); }
+.side-clock .zone { display: flex; align-items: center; gap: .4rem; margin-top: .5rem; font-size: .68rem; color: var(--side-soft); }
+.side-clock .zone i { width: .42rem; height: .42rem; border-radius: 50%; background: #5ee0ad; flex: none; }
+.side-clock .here { margin-top: .2rem; font-size: .66rem; color: var(--side-soft); opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 900px) { .side-clock { display: none; } }

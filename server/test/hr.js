@@ -53,6 +53,7 @@ let r = await call('POST', '/api/auth/login', { username: 'admin', password: 'Ch
 token = (await call('POST', '/api/auth/change-password', { current: 'ChangeMe123', next: 'Admin-Test-2026' }, r.token)).token;
 const adminId = (await call('GET', '/api/me')).id;
 const setup = await call('GET', '/api/setup');
+check('setup names the company time zone', setup.timezone === 'Africa/Addis_Ababa', setup.timezone);
 const type = name => setup.leave_types.find(x => x.name === name).id;
 const dept = (await call('POST', '/api/departments', { name: 'Training' })).id;
 const mk = (no, name, fp, role = 'employee', extra = {}) => call('POST', '/api/employees', { employee_no: no, full_name: name, fingerprint_id: fp, role, department_id: dept, hire_date: '2024-01-01', on_probation: false, ...extra });

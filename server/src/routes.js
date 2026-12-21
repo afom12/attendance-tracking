@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { q, q1, getSettings, DEFAULT_SETTINGS, BOOLEAN_SETTINGS, HOUR_SETTINGS } from './db.js';
-import { auth, allow, only, wrap, fail, sign, isHr, isTech, ROLES, HR_ONLY, IT_ONLY, LOGIN_OFF, canSee, visibleDepartments, audit, notify,
+import { auth, allow, only, wrap, fail, sign, isHr, isTech, ROLES, HR_ONLY, IT_ONLY, LOGIN_OFF, COMPANY_TZ, canSee, visibleDepartments, audit, notify,
          local, toUTC, today, addDays, addMonths, daysBetween, hhmmToMin, isDate, parseLocal, weekdayOf } from './util.js';
 import { processDay, processRange, ingestPunches, computeRecord, breaksBetween, scheduleFor, countLeaveDays, getBalance, dayContext, overtimeFields } from './engine.js';
 import { ethiopianHolidays, ANNOUNCED } from './holidays.js';
@@ -431,6 +431,7 @@ api.put('/employees/:id/schedule', HR, wrap(async (req, res) => {
 
 // ---------- Company setup ----------
 api.get('/setup', wrap(async (req, res) => res.json({
+  timezone: COMPANY_TZ,   // the company's time zone: screens show the time there, whatever the computer is set to
   branches: await q(`SELECT b.*, (SELECT count(*)::int FROM departments d WHERE d.branch_id = b.id) AS departments
     FROM branches b ORDER BY b.name`),
   departments: await q('SELECT d.*, e.full_name AS supervisor FROM departments d LEFT JOIN employees e ON e.id = d.supervisor_id ORDER BY d.name'),

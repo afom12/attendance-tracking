@@ -4,6 +4,9 @@ import { config } from './config.js';
 import { COOKIE, readCookie, sameOrigin } from './security.js';
 
 // All business dates and times are East Africa Time (UTC+3, no daylight saving).
+// COMPANY_TZ names the same zone for screens that format times themselves (the sidebar clock); the offset
+// below is what the server uses for its own date arithmetic.
+export const COMPANY_TZ = 'Africa/Addis_Ababa';
 const TZ_MIN = 180;
 export const local = d => {
   const t = new Date(new Date(d).getTime() + TZ_MIN * 60000);

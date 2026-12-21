@@ -1,6 +1,6 @@
 import { Component, Suspense, lazy, useEffect, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { api, store, usePrefs, Field, ErrorNote, useAction, Avatar, Modal, Icon, Brand, PasswordInput, ThemePicker, ConnectionBanner, ROLE_LABEL } from './lib.jsx';
+import { api, store, usePrefs, Field, ErrorNote, useAction, Avatar, Modal, Icon, Brand, PasswordInput, ThemePicker, ConnectionBanner, ROLE_LABEL, SidebarClock } from './lib.jsx';
 
 // Each page is its own small download, fetched the first time it is opened, so the first visit on a slow line
 // does not wait for screens the person may never open. A download that fails (a dropped connection) is tried
@@ -179,6 +179,7 @@ export default function App() {
             </section>
           ))}
         </nav>
+        <SidebarClock />
         <div className="me">
           {meOpen && <div className="me-menu">
             <p className="menu-label">Screen</p>

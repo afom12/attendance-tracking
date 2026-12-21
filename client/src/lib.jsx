@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
+import { createContext, useContext, useEffect, useState, useCallback, useRef, useMemo } from 'react';
 
 export const store = {
   get(k, d = '') { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
@@ -154,6 +154,9 @@ const AM = {
   // Roles
   'Employee': 'ሠራተኛ', 'Supervisor': 'ተቆጣጣሪ', 'HR officer': 'የሰው ሀብት ባለሙያ', 'IT admin': 'የአይቲ አስተዳዳሪ',
   'Administrator': 'የሥርዓት አስተዳዳሪ', 'Management': 'ማኔጅመንት', 'Role': 'ሚና',
+  'Local time': 'የአካባቢ ሰዓት', 'This computer': 'ይህ ኮምፒውተር',
+  // Weekdays: t(WEEKDAYS[n]) gives the day in the chosen language on any page.
+  'Monday': 'ሰኞ', 'Tuesday': 'ማክሰኞ', 'Wednesday': 'ረቡዕ', 'Thursday': 'ሐሙስ', 'Friday': 'ዓርብ', 'Saturday': 'ቅዳሜ', 'Sunday': 'እሑድ',
 };
 const ET_MONTHS = ['Meskerem', 'Tikimt', 'Hidar', 'Tahsas', 'Tir', 'Yekatit', 'Megabit', 'Miyazya', 'Ginbot', 'Sene', 'Hamle', 'Nehase', 'Pagume'];
 const ET_MONTHS_AM = ['መስከረም', 'ጥቅምት', 'ኅዳር', 'ታኅሣሥ', 'ጥር', 'የካቲት', 'መጋቢት', 'ሚያዝያ', 'ግንቦት', 'ሰኔ', 'ሐምሌ', 'ነሐሴ', 'ጳጉሜን'];
@@ -205,7 +208,8 @@ export function PrefsProvider({ children }) {
   const fmtDate = iso => {
     if (!iso) return '';
     iso = String(iso).slice(0, 10);
-    const wd = t(WEEKDAYS[new Date(iso + 'T00:00:00Z').getUTCDay()]).slice(0, 3);
+    // Short weekday: 'Mon' in English; Amharic day names are short already and are not cut.
+    const day = WEEKDAYS[new Date(iso + 'T00:00:00Z').getUTCDay()], wd = lang === 'am' ? t(day) : day.slice(0, 3);
     if (eth) { const e = toEthiopian(iso); return `${wd} ${e.day} ${(lang === 'am' ? ET_MONTHS_AM : ET_MONTHS)[e.month - 1]} ${e.year}`; }
     const [y, m, d] = iso.split('-').map(Number);
     return `${wd} ${d} ${EN_MONTHS[m - 1]} ${y}`;
@@ -421,5 +425,80 @@ export function ConnectionBanner() {
         ? <span><b>{offline ? 'No internet connection' : 'Connection lost'}</b> · {when} · reconnecting…</span>
         : <span><b>Slow connection</b> · still loading, what you see stays on screen</span>}
     </p>
+  );
+}
+
+// ---------- Sidebar clock ----------
+// The time in the company's time zone (from /setup: the zone attendance is recorded in), not the computer's,
+// so everyone sees the same clock the punches are judged by. All formatting is Intl with that zone named, so
+// no offset is written here. With the Ethiopian date and time switched on it shows those, like every other
+// time in the app. It keeps its own state: one tick re-renders this card only, never the page around it.
+function useSecondTick(on) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!on) return;
+    let timer = null, start = null;
+    const stop = () => { clearTimeout(start); clearInterval(timer); start = timer = null; };
+    // One interval, started on a whole second so the seconds change together with the computer's clock.
+    const run = () => { stop(); setNow(Date.now()); start = setTimeout(() => { setNow(Date.now()); timer = setInterval(() => setNow(Date.now()), 1000); }, 1000 - (Date.now() % 1000)); };
+    // Nothing ticks while the window is hidden; it catches up at once when it is shown again.
+    const onShow = () => (document.hidden ? stop() : run());
+    if (!document.hidden) run();
+    document.addEventListener('visibilitychange', onShow);
+    return () => { stop(); document.removeEventListener('visibilitychange', onShow); };
+  }, [on]);
+  return now;
+}
+// The sidebar is a slide-in drawer on small screens; the clock is left out there (and does not tick).
+function useWide(query = '(min-width: 901px)') {
+  const mq = typeof matchMedia !== 'undefined' ? matchMedia(query) : null;
+  const [wide, setWide] = useState(!!mq?.matches);
+  useEffect(() => { if (!mq) return; const on = e => setWide(e.matches); mq.addEventListener('change', on); return () => mq.removeEventListener('change', on); }, [query]);
+  return wide;
+}
+export function SidebarClock() {
+  const { eth, lang, t } = usePrefs();
+  const [tz, setTz] = useState(null);
+  useEffect(() => { api('/setup').then(s => setTz(s?.timezone || null)).catch(() => {}); }, []);
+  const wide = useWide();
+  const now = useSecondTick(!!tz && wide);
+  const f = useMemo(() => {
+    if (!tz) return null;
+    try {
+      const loc = lang === 'am' ? 'am-ET' : 'en-GB';
+      return {
+        parts: new Intl.DateTimeFormat('en-GB', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }),
+        zone: new Intl.DateTimeFormat(loc, { timeZone: tz, timeZoneName: 'long' }),
+        offset: new Intl.DateTimeFormat('en-GB', { timeZone: tz, timeZoneName: 'shortOffset' }),
+        here: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        hereOffset: new Intl.DateTimeFormat('en-GB', { timeZoneName: 'shortOffset' }),
+      };
+    } catch { return null; }   // an unknown zone name: no clock rather than a wrong one
+  }, [tz, lang]);
+  if (!f || !wide) return null;
+  const p = Object.fromEntries(f.parts.formatToParts(now).map(x => [x.type, x.value]));
+  const iso = `${p.year}-${p.month}-${p.day}`, h = +p.hour, ms = `${p.minute}:${p.second}`;
+  const name = x => x.formatToParts(now).find(y => y.type === 'timeZoneName')?.value || '';
+  const weekday = t(WEEKDAYS[new Date(iso + 'T00:00:00Z').getUTCDay()]);
+  let time, part = '', date;
+  if (eth) {
+    // Ethiopian clock: 6:00 international = 12:00; the same rule and words as fmtTime.
+    time = `${((h + 6) % 12) || 12}:${ms}`;
+    part = h < 6 || h >= 18 ? (lang === 'am' ? 'ማታ' : 'night') : (lang === 'am' ? 'ቀን' : 'day');
+    const e = toEthiopian(iso);
+    date = `${weekday}, ${e.day} ${(lang === 'am' ? ET_MONTHS_AM : ET_MONTHS)[e.month - 1]} ${e.year}`;
+  } else {
+    time = `${p.hour}:${ms}`;
+    date = `${weekday}, ${+p.day} ${EN_MONTHS[+p.month - 1]} ${p.year}`;
+  }
+  const offset = name(f.offset), hereOffset = name(f.hereOffset);
+  return (
+    <div className="side-clock" role="group" aria-label={t('Local time')}>
+      <p className="lbl"><Icon name="clock" />{t('Local time')}</p>
+      <time dateTime={`${iso}T${p.hour}:${ms}`}>{time}{part && <small> {part}</small>}</time>
+      <p className="date">{date}</p>
+      <p className="zone"><i aria-hidden="true" />{name(f.zone)} · {offset}</p>
+      {hereOffset !== offset && <p className="here">{t('This computer')}: {f.here}</p>}
+    </div>
   );
 }
