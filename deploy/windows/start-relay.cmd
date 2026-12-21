@@ -6,6 +6,11 @@ set "ROOT=%~dp0..\.."
 set "LOGS=%ROOT%\logs"
 if not exist "%LOGS%" mkdir "%LOGS%"
 cd /d "%ROOT%"
+rem No settings file = this computer is not the relay (for example a development laptop). Stop, do not retry.
+if not exist "relay\.env" (
+  echo [%date% %time%] No relay\.env here, so the relay does not run on this computer. >> "%LOGS%\relay.log"
+  exit /b 1
+)
 :loop
 echo [%date% %time%] Starting the relay >> "%LOGS%\relay.log"
 node --env-file=relay/.env relay/relay.mjs >> "%LOGS%\relay.log" 2>&1

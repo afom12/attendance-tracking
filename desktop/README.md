@@ -73,7 +73,8 @@ From `desktop/` on Windows (Node 22):
 
 ```
 npm ci
-npm run icon     # only when the icon changes: writes build/icon.ico, build/icon.png, src/assets/icon.png
+npm run icon     # only when the logo changes: makes every icon from client/public/te-logo.jpg
+                 # (build/icon.ico, build/icon.png, src/assets/icon.png and the web app's favicon/app icons)
 npm run dist     # writes release/TradeEthiopiaAttendance-Setup-<version>.exe and release/latest.yml
 npm start        # run the development copy (developer tools available)
 ```

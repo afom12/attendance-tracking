@@ -4,6 +4,7 @@
 import { processRange, recheckAfterSync } from './engine.js';
 import { runAlerts } from './alerts.js';
 import { dailyBackup } from './backup.js';
+import { forgetOldKeys } from './once.js';
 import { getSettings } from './db.js';
 import { today, addDays } from './util.js';
 
@@ -18,6 +19,7 @@ export async function tick() {
     try { done.rechecked = await recheckAfterSync(); } catch (e) { console.error('re-checking after a reader sync failed', e); done.ok = false; }
     try { await runAlerts(await getSettings()); done.reminders = true; } catch (e) { console.error('reminders failed', e); done.ok = false; }
     try { await dailyBackup(); } catch (e) { console.error('backup failed', e); done.ok = false; }
+    try { await forgetOldKeys(); } catch (e) { console.error('cleaning old save keys failed', e); }
   } finally { busy = false; }
   return done;
 }
