@@ -150,3 +150,6 @@
 ## 21 Dec 2026 — Break punches at any time (branch break-punches-any-time, not committed)
 - Punches after the first pair out/in at any time (late lunch, 15:00 break); last punch is the departure only within 60 min of the expected end, else On break today / "no break-in or left early?" for HR once the day is over. Late return after the scheduled break end counts in the +N figure. Saturday/no-break days unchanged.
 - Settings: Break grace (default 10, breaks only) and leaving window (default 60 min). Verified: server 892/892, client build. Dry run on a copy of live: 23 of 354 days since 1 Dec would change (11 departure -> HR asked, 12 break figure); merged (PR #11), deployed, live recalculated 1-21 Dec after a verified backup: 104 days changed, 55 missing check-out + 14 missing break-in questions opened, no status changed (past days kept the 10-min arrival grace).
+
+## 22 Dec 2026 — Relay starts at boot (branch relay-autostart, PR #13)
+- Scheduled task "Attendance relay" (SYSTEM, at startup, no time limit, started again within 5 min if it stops): install/uninstall .cmd (office, no PowerShell) and .ps1; RELAY-AUTOSTART.md; UPDATE-RELAY.cmd task-aware; relay-update.zip rebuilt. Tested on the laptop as far as possible without admin; boot/SYSTEM start still to be confirmed on the office computer.

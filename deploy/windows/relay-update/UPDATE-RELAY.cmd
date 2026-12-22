@@ -27,8 +27,23 @@ if not exist "%TARGET%\server\src\devices.js" (
   pause & exit /b 1
 )
 
+rem Started at boot by the scheduled task (install-relay-task): stop and start it through the task, as administrator.
+set "TASKED="
+schtasks /query /tn "Attendance relay" >nul 2>&1 && set "TASKED=1"
+if defined TASKED (
+  net session >nul 2>&1
+  if errorlevel 1 (
+    echo.
+    echo  The relay starts with Windows here ^(task "Attendance relay"^), so this needs an administrator.
+    echo  Right-click UPDATE-RELAY.cmd and choose "Run as administrator". Nothing was changed.
+    echo.
+    pause & exit /b 1
+  )
+)
+
 echo.
 echo  1. Stopping the relay...
+if defined TASKED schtasks /end /tn "Attendance relay" >nul 2>&1
 cscript //nologo "%PKG%files\relay-tools.vbs" stop
 ping -n 4 127.0.0.1 >nul
 
@@ -47,7 +62,7 @@ copy /y "%PKG%files\stop-relay.cmd" "%TARGET%\deploy\windows\stop-relay.cmd" >nu
 copy /y "%PKG%files\relay-tools.vbs" "%TARGET%\relay-tools.vbs" >nul || goto failed
 
 echo  4. Starting the relay again (no window)...
-wscript "%TARGET%\deploy\windows\start-relay-hidden.vbs"
+if defined TASKED (schtasks /run /tn "Attendance relay" >nul) else (wscript "%TARGET%\deploy\windows\start-relay-hidden.vbs")
 echo     Waiting 30 seconds for its first check of the reader...
 ping -n 31 127.0.0.1 >nul
 
@@ -75,6 +90,6 @@ exit /b 1
 echo.
 echo  A file could not be copied. The old version is in %TARGET%\backup-before-update.
 echo  Starting the relay again as it was...
-wscript "%TARGET%\deploy\windows\start-relay-hidden.vbs"
+if defined TASKED (schtasks /run /tn "Attendance relay" >nul) else (wscript "%TARGET%\deploy\windows\start-relay-hidden.vbs")
 pause
 exit /b 1
