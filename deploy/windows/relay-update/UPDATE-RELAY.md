@@ -21,6 +21,7 @@ not touched.
 2. Right-click it → **Extract All…** → **Extract**. A folder **relay-update** opens.
    (Do not run anything from inside the zip itself.)
 3. In that folder, double-click **UPDATE-RELAY.cmd**.
+   - If the relay starts with Windows (see **RELAY-AUTOSTART.md**), right-click it → **Run as administrator** instead.
    - If Windows shows a blue box "Windows protected your PC": click **More info** → **Run anyway**.
 4. A black window shows four steps: stopping the relay, keeping the old files, copying the new ones,
    starting it again. Then it waits 30 seconds.
