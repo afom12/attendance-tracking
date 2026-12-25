@@ -122,6 +122,9 @@ nav.side-nav a:hover { background: var(--side-line); }
 nav.side-nav a.active { background: rgb(255 255 255 / .1); color: #fff; font-weight: 650; }
 nav.side-nav a.active svg.i { color: #5ee0ad; }
 nav.side-nav a.active::before { content: ""; position: absolute; left: -.85rem; top: .5rem; bottom: .5rem; width: 3px; border-radius: 0 3px 3px 0; background: #5ee0ad; }
+/* "System health" in the menu: a red dot when something is not working (IT admin and administrator). */
+.health-dot { margin-left: auto; flex: none; width: .6rem; height: .6rem; border-radius: 50%; background: var(--red-dot); box-shadow: 0 0 0 3px rgb(217 73 60 / .28); }
+.menu-wrap .health-dot { position: absolute; top: 0; left: -2px; margin: 0; pointer-events: none; }
 nav.side-nav a .count { margin-left: auto; background: #f2b43a; color: #2b1d00; font-size: .72rem; font-weight: 750; min-width: 1.35rem; text-align: center; border-radius: 99px; padding: .05rem .4rem; }
 .me { position: relative; margin-top: 1rem; padding-top: .9rem; border-top: 1px solid var(--side-line); }
 .me > button { width: 100%; justify-content: flex-start; gap: .7rem; text-align: left; background: none; border-color: transparent; box-shadow: none; padding: .45rem .5rem; color: var(--side-ink); min-height: 3rem; }

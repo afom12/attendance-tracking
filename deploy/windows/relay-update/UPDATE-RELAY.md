@@ -1,8 +1,16 @@
 # Updating the attendance relay on the office computer
 
 The relay is the small program on the office computer that reads the fingerprint reader and sends the
-punches to the attendance system. This update makes punches show on the Dashboard and Daily attendance
-within about 15–20 seconds instead of about 2 minutes. At night and on Sundays it only sends new punches,
+punches to the attendance system.
+
+**This update (25 Dec 2026, version 2026-12-25):** the relay now reports on itself to the attendance system
+every 5 minutes, even when the reader does not answer: whether it reaches the reader, the last error in plain
+words and its last 20 log lines (passwords and keys are removed first). If the internet is down it keeps the
+reports and sends them when it is back. The IT admin sees all of this on the page **System health**, so nobody
+has to come to this computer to read the log. It also asks the reader once an hour for its network setting
+(fixed address or DHCP) and its clock. How punches are read and sent does not change.
+
+Earlier updates: punches show within about 15–20 seconds; at night and on Sundays only new punches are sent,
 so the online database can rest.
 
 **Nothing else changes:** the same folder, the same settings, the same automatic start when the computer
@@ -27,9 +35,11 @@ not touched.
    starting it again. Then it waits 30 seconds.
 5. At the end you should see:
    - **[OK] The relay is running.**
-   - in the last lines: **Relay started: … Reader checked every 10 s …**
+   - in the last lines: **Relay started (version 2026-12-25 on <computer name>): … Reader checked every 10 s …**
 6. Press any key to close the window. Then punch once at the reader: within about 20 seconds the punch is on
    the Dashboard. The log (`C:\attendance-relay\logs\relay.log`) then shows **Sent 1 new punch**.
+7. Ask the IT admin to open **System health** in the attendance system: card 1 (Office computer) shows this
+   computer's name and **Relay version 2026-12-25**, and card 6 (Settings check) no longer says the relay is old.
 
 If the relay folder is not C:\attendance-relay, open a Command Prompt in the extracted folder and run:
 `UPDATE-RELAY.cmd "D:\path\to\the\relay\folder"`
@@ -39,7 +49,8 @@ If the relay folder is not C:\attendance-relay, open a Command Prompt in the ext
 - **"The relay was not found"**: the folder is somewhere else; see the line above.
 - **"[X] The relay is NOT running"**: read the last lines it shows.
   - *Missing in relay/.env*: the settings file is damaged; do not edit it, ask the person who set up the system.
-  - *Fetch failed: No answer in time*: the computer cannot reach the reader (cable or network), same as before.
+  - *Fetch failed: No answer in time from the reader*: the computer cannot reach the reader (cable or network).
+  - *Fetch failed: No answer in time from the attendance system online*: this computer's internet is down or slow.
 - **Going back to the old version:** the old files are in `C:\attendance-relay\backup-before-update`.
   Double-click `C:\attendance-relay\deploy\windows\stop-relay.cmd`, copy `relay.mjs` back into
   `C:\attendance-relay\relay\` and `start-relay.cmd` and `start-relay-hidden.vbs` back into

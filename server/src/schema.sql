@@ -217,3 +217,26 @@ CREATE INDEX IF NOT EXISTS request_keys_created ON request_keys (created_at);
 -- IT admin can switch a login off without ending the employment (HR's "No longer works here" does that).
 -- The person keeps their records, leave and attendance; they just cannot log in until it is switched back on.
 ALTER TABLE employees ADD COLUMN IF NOT EXISTS login_disabled boolean NOT NULL DEFAULT false;
+
+-- ===== System health (Dec 2026) =====
+-- What the office relay says about itself, sent every few minutes even when the reader does not answer, and kept
+-- by the relay while the internet is down (delivered late: at is when it was made, received_at when it arrived).
+-- No passwords or keys: the relay removes them from its log lines before sending, and the server removes them again.
+-- Kept 30 days (health.js).
+CREATE TABLE IF NOT EXISTS relay_reports (
+  id bigserial PRIMARY KEY, device_id int REFERENCES devices ON DELETE CASCADE, report_id text NOT NULL UNIQUE,
+  at timestamptz NOT NULL, received_at timestamptz NOT NULL DEFAULT now(),
+  version text, host text, started_at timestamptz, stopping boolean NOT NULL DEFAULT false, quiet boolean NOT NULL DEFAULT false,
+  reader_url text, reader_ok boolean, reader_ok_at timestamptz, reader_error text,
+  reader_ip text, reader_dhcp boolean, reader_clock_diff_sec int,
+  cloud_ok_at timestamptz, cloud_error text, run_at timestamptz, fetched int, sent int, queued int,
+  last_error text, log jsonb);
+CREATE INDEX IF NOT EXISTS relay_reports_at ON relay_reports (at DESC);
+CREATE INDEX IF NOT EXISTS relay_reports_received ON relay_reports (received_at DESC);
+-- The System health timeline: one line per change worth knowing (relay started, reader lost, alert sent...). Kept 30 days.
+CREATE TABLE IF NOT EXISTS health_events (
+  id bigserial PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(), kind text NOT NULL, level text NOT NULL DEFAULT 'info',
+  message text NOT NULL, detail jsonb);
+CREATE INDEX IF NOT EXISTS health_events_at ON health_events (at DESC);
+-- Small facts the health check keeps between runs: when it last ran, which alerts are open, which unknown IDs were seen.
+CREATE TABLE IF NOT EXISTS health_state (key text PRIMARY KEY, value jsonb, updated_at timestamptz NOT NULL DEFAULT now());

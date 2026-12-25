@@ -73,7 +73,7 @@ echo.
 echo  ----- Last lines of logs\relay.log -----
 cscript //nologo "%TARGET%\relay-tools.vbs" tail
 echo  ----------------------------------------
-echo  Good signs: "Relay started: ... Reader checked every 10 s" and, after a punch, "Sent 1 new punch".
+echo  Good signs: "Relay started (version 2026-12-25 ...): ... Reader checked every 10 s" and, after a punch, "Sent 1 new punch".
 echo.
 pause
 exit /b 0

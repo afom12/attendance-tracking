@@ -136,7 +136,7 @@ export async function receiveHik(dev, req) {
 
 // ---------- Health ----------
 // The working hours of today across all schedules, or null when nobody is due to work.
-async function workingWindow(date) {
+export async function workingWindow(date) {
   if (await q1('SELECT 1 FROM holidays WHERE date=$1', [date])) return null;
   const w = await q1(`SELECT min(start_min) AS start, max(end_min) AS "end" FROM (
       SELECT start_min, end_min FROM shift_days WHERE weekday=$1 UNION ALL SELECT start_min, end_min FROM employee_days WHERE weekday=$1) x`, [weekdayOf(date)]);

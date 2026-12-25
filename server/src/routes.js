@@ -11,6 +11,7 @@ import { ABSENT_STREAK } from './alerts.js';
 import { approversOf, canDecide, NO_APPROVER } from './approvals.js';
 import { receive, receiveHik, contact, devicesHealth, localIp, probe, recordReach, sealSecret, pullReader, readerPeople } from './devices.js';
 import { backupStatus, backupNow, verifyNow } from './backup.js';
+import { storeReports, healthPage, healthEvents, maybeCheckHealth, lastHealth } from './health.js';
 import { monthReport, STATUS_FILTERS, isMonth } from './monthReport.js';
 import { KINDS, settleCorrected, reviewException, acceptException, readerCoverage } from './exceptions.js';
 import { exceptionFilter, listExceptions, exceptionSummary, dayDetails } from './exceptionViews.js';
@@ -51,6 +52,14 @@ api.post('/devices/push', wrap(async (req, res) => {
   if (req.body.punches != null && !Array.isArray(req.body.punches)) fail(400, '"punches" must be a list');
   const list = (req.body.punches || []).filter(p => p && typeof p === 'object').map(p => ({ fingerprint_id: p.fingerprint_id, at: parseLocal(p.time) }));
   res.json(await receive(dev, req, 'api', list));
+}));
+// The office relay's report on itself (System health). Sent every few minutes even when the reader does not answer,
+// and the ones kept during an internet outage come together. Changes nothing about punches.
+api.post('/devices/report', wrap(async (req, res) => {
+  const dev = await q1('SELECT id, api_key FROM devices WHERE api_key=$1', [String(req.headers['x-device-key'] || '')]);
+  if (!dev) return refuseDevice(req, res);
+  if (!req.body || typeof req.body !== 'object') fail(400, 'Send a report');
+  res.json({ ok: true, ...(await storeReports(dev, req.body)) });
 }));
 
 // ZKTeco-style "push" (ADMS) protocol, used by many fingerprint terminals. Point the device's
@@ -141,6 +150,8 @@ export const LIVE_CACHE_MS = 5000;
 let live = { at: 0, body: null };
 api.get('/live/version', wrap(async (req, res) => {
   if (!live.body || Date.now() - live.at >= LIVE_CACHE_MS) {
+    // Someone has the system open: a good moment for the health check (at most once a minute; see health.js).
+    await maybeCheckHealth();
     const r = await q1(`SELECT (SELECT id FROM punches ORDER BY id DESC LIMIT 1) AS punch_id,
         (SELECT received_at FROM punches ORDER BY id DESC LIMIT 1) AS punch_at, (SELECT max(id) FROM audit_log) AS audit_id`);
     live = { at: Date.now(), body: { version: `${r.punch_id || 0}.${r.audit_id || 0}`, last_punch_at: r.punch_at } };
@@ -543,6 +554,10 @@ api.put('/settings', STAFF, wrap(async (req, res) => {
   res.json(await getSettings());
 }));
 api.get('/devices', TECH, wrap(async (req, res) => res.json(await devicesHealth())));
+// ---------- System health (IT admin and administrator only) ----------
+api.get('/health', TECH, wrap(async (req, res) => res.json(await healthPage())));
+api.get('/health/events', TECH, wrap(async (req, res) =>
+  res.json(await healthEvents({ kind: String(req.query.kind || ''), search: String(req.query.q || '').slice(0, 100), limit: req.query.limit }))));
 api.get('/devices/:id/log', TECH, wrap(async (req, res) => res.json(await q('SELECT id, at, level, code, message, detail FROM device_log WHERE device_id=$1 ORDER BY id DESC LIMIT 100', [req.params.id]))));
 api.post('/devices', TECH, wrap(async (req, res) => {
   const b = req.body; if (!b.name?.trim() || !b.serial_no?.trim()) fail(400, 'Name and serial number are required');
@@ -1415,8 +1430,11 @@ api.get('/counts', wrap(async (req, res) => {
   const depts = await visibleDepartments(req.user);
   const one = async (sql, extra = []) => (await q1(sql, [depts, ...extra])).n;
   const s = await getSettings();
+  // The red dot on "System health": how many of its cards are red (IT admin and administrator only).
+  let health;
+  if (isTech(req.user)) { await maybeCheckHealth(); health = (await lastHealth())?.red || 0; }
   res.json({
-    notifications, approvals,
+    notifications, approvals, ...(health !== undefined ? { health } : {}),
     // People who need HR: probations ending soon or overdue, and long runs of absence.
     people: isHr(req.user) ? await one(`SELECT count(*)::int AS n FROM employees e WHERE e.active AND $1::int[] IS NULL AND (
       (e.employment_status = 'probation' AND e.probation_end <= $2) OR (e.track_attendance AND ${ABSENT_STREAK('e')} >= $3))`,
