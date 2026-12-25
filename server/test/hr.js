@@ -26,7 +26,15 @@ const pw = [], pmDays = [];
 for (let d = PM + '-01'; d <= pmEnd; d = addDays(d, 1)) { pmDays.push(d); if (isWork(d)) pw.push(d); }
 const psun = pmDays.find(d => wd(d) === 0);
 let recent = addDays(today, -1); while (!isWork(recent)) recent = addDays(recent, -1);
-let nm = addDays(today, 7); while (wd(nm) !== 1) nm = addDays(nm, 1);
+// A Monday for leave and permission requests. Leave balances are per calendar year and the checks read this year's,
+// so the Monday and the days used after it (up to nm + 8) must stay inside the current year: a week or more ahead
+// when that fits, otherwise (the last days of December) a Monday early in this year, outside last month's test data.
+const inYear = d => d.slice(0, 4) === today.slice(0, 4) && addDays(d, 8).slice(0, 4) === today.slice(0, 4);
+// Permissions are not counted per year, but must be between a week ago and two months ahead: they keep the Monday a week ahead.
+let wk = addDays(today, 7); while (wd(wk) !== 1) wk = addDays(wk, 1);
+let nm = wk;
+if (!inYear(nm)) { nm = today.slice(0, 4) + '-01-05'; while (wd(nm) !== 1 || nm.slice(0, 7) === PM || addDays(nm, 8).slice(0, 7) === PM) nm = addDays(nm, 1); }
+if (!inYear(nm)) throw new Error('No Monday for the leave checks inside ' + today.slice(0, 4));
 
 // ---------- Ethiopian calendar (no server needed) ----------
 const { ethiopianToGregorian, orthodoxEaster, ethiopianHolidays } = await import('../src/holidays.js');
@@ -122,17 +130,17 @@ check('working on a holiday is an extra day, shown to HR', a.status === 'extra' 
 
 // ---------- Permission for a few hours ----------
 const perm = (body, tk = abelTk) => call('POST', '/api/permissions', body, tk);
-check('a permission needs a reason', (await perm({ date: nm, from: '15:30', to: '17:30' })).status === 400, null);
-r = await perm({ date: nm, from: '13:00', to: '17:30', reason: 'Long errand' });
+check('a permission needs a reason', (await perm({ date: wk, from: '15:30', to: '17:30' })).status === 400, null);
+r = await perm({ date: wk, from: '13:00', to: '17:30', reason: 'Long errand' });
 check('more than 3 hours is refused, with the alternative', r.status === 400 && /half a day/.test(r.error), r);
-r = await perm({ date: nm, from: '07:00', to: '09:00', reason: 'Early' });
+r = await perm({ date: wk, from: '07:00', to: '09:00', reason: 'Early' });
 check('a permission outside working hours is refused', r.status === 400 && /inside working hours/.test(r.error), r);
-r = await perm({ date: addDays(nm, 6), from: '09:00', to: '10:00', reason: 'Sunday' });
+r = await perm({ date: addDays(wk, 6), from: '09:00', to: '10:00', reason: 'Sunday' });
 check('a permission on a day off is refused', r.status === 400 && /not a working day/.test(r.error), r);
-r = await perm({ date: addDays(nm, 1), from: '15:30', to: '17:30', reason: 'Clinic appointment' });
+r = await perm({ date: addDays(wk, 1), from: '15:30', to: '17:30', reason: 'Clinic appointment' });
 check('a permission request waits for the supervisor', r.status === 'pending' && r.waiting_for.join() === 'Hana Supervisor', r);
 const permId = r.id;
-r = await perm({ date: addDays(nm, 1), from: '17:00', to: '17:30', reason: 'Again' });
+r = await perm({ date: addDays(wk, 1), from: '17:00', to: '17:30', reason: 'Again' });
 check('an overlapping permission is refused', r.status === 400 && /overlaps/.test(r.error), r);
 check('nobody decides their own permission', (await call('POST', `/api/permissions/${permId}/decide`, { approve: true }, abelTk)).status === 403, null);
 check('another employee cannot read it', (await call('GET', `/api/permissions?employee_id=${abel.id}`, null, saraTk)).status === 403, null);

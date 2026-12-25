@@ -72,6 +72,8 @@ const reader = http.createServer((req, res) => {
     const f = {}; for (const m of auth.matchAll(/(\w+)=(?:"([^"]*)"|([^,\s]*))/g)) f[m[1]] = m[2] ?? m[3];
     const good = /^Digest /.test(auth) && f.response === md5(`${md5(`${f.username}:${REALM}:${PASS}`)}:${NONCE}:${f.nc}:${f.cnonce}:${f.qop}:${md5(`${req.method}:${f.uri}`)}`);
     if (!good) { res.writeHead(401, { 'www-authenticate': `Digest qop="auth", realm="${REALM}", nonce="${NONCE}", stale="FALSE"` }); return res.end(''); }
+    // Only the event search here; the relay's questions about the reader's network and clock get "not found".
+    if (!req.url.startsWith('/ISAPI/AccessControl/AcsEvent')) { res.writeHead(404); return res.end(''); }
     const c = JSON.parse(body).AcsEventCond; readerSearches++;
     const inRange = events.filter(e => Date.parse(e.time) >= Date.parse(c.startTime) && Date.parse(e.time) <= Date.parse(c.endTime));
     const page = inRange.slice(c.searchResultPosition, c.searchResultPosition + c.maxResults);

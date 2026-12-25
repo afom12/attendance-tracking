@@ -24,6 +24,7 @@ const Settings = page(() => import('./pages/Settings.jsx'));
 const Notifications = page(() => import('./pages/Notifications.jsx'));
 const Person = page(() => import('./pages/Person.jsx'));
 const Dashboard = page(() => import('./pages/Dashboard.jsx'));
+const SystemHealth = page(() => import('./pages/Health.jsx'), 'SystemHealth');
 
 // A page that could not be downloaded (no connection, or the system was updated while the page was open) shows a
 // message with a button instead of a blank screen.
@@ -42,6 +43,8 @@ const Waiting = ({ children }) => <main className="page-wait"><Brand /><p role="
 
 // IT admin sees what HR sees (STAFF) but decides nothing (not in DECIDE); the server enforces the same.
 const TEAM = ['supervisor', 'hr', 'it_admin', 'admin', 'management'], DECIDE = ['supervisor', 'hr', 'admin', 'management'], STAFF = ['hr', 'it_admin', 'admin'];
+// System health is for IT only (the server refuses everyone else). HR keeps the reader banner on the Dashboard.
+const TECH = ['it_admin', 'admin'];
 const NAV = [
   { group: 'Overview', items: [{ to: '/', label: 'Dashboard', icon: 'grid', roles: TEAM }] },
   { group: 'Me', items: [
@@ -59,7 +62,10 @@ const NAV = [
     { to: '/employees', label: 'Employees', icon: 'id', roles: STAFF, count: 'people' },
     { to: '/reports', label: 'Reports', icon: 'chart', roles: TEAM },
     { to: '/settings', label: 'Settings', icon: 'sliders', roles: STAFF }] },
+  { group: 'System', items: [{ to: '/health', label: 'System health', icon: 'pulse', roles: TECH, dot: 'health' }] },
 ];
+// A small red dot, with words for screen readers: something in System health is not working.
+const RedDot = () => <span className="health-dot" role="img" aria-label="Something is not working" title="Something is not working" />;
 
 function PrefSwitches({ menu }) {
   const { lang, setLang, eth, setEth } = usePrefs();
@@ -166,7 +172,7 @@ export default function App() {
       <header className="topbar">
         <Brand />
         <span className="top-actions"><ThemeToggle /><span className="menu-wrap"><button className="icon" onClick={() => setMenu(true)} aria-label="Menu"><Icon name="menu" /></button>
-        {waiting > 0 && <span className="count">{waiting}</span>}</span></span>
+        {waiting > 0 && <span className="count">{waiting}</span>}{can('/health') && counts.health > 0 && <RedDot />}</span></span>
       </header>
       {menu && <div className="scrim" onClick={() => setMenu(false)} />}
       <aside className={menu ? 'open' : ''}>
@@ -175,7 +181,7 @@ export default function App() {
           {groups.map(g => (
             <section key={g.group}>
               {groups.length > 1 && <h3>{g.group}</h3>}
-              {g.items.map(n => <NavLink key={n.to} to={n.to} end={n.to === '/'}><Icon name={n.icon} />{t(n.label)}{counts[n.count] > 0 && <span className="count">{counts[n.count]}</span>}</NavLink>)}
+              {g.items.map(n => <NavLink key={n.to} to={n.to} end={n.to === '/'}><Icon name={n.icon} />{t(n.label)}{counts[n.count] > 0 && <span className="count">{counts[n.count]}</span>}{n.dot && counts[n.dot] > 0 && <RedDot />}</NavLink>)}
             </section>
           ))}
         </nav>
@@ -212,6 +218,7 @@ export default function App() {
           {can('/leave-calendar') && <Route path="/leave-calendar" element={<LeaveCalendar />} />}
           {can('/reports') && <Route path="/reports" element={<Reports user={user} />} />}
           {can('/settings') && <Route path="/settings" element={<Settings user={user} />} />}
+          {can('/health') && <Route path="/health" element={<SystemHealth />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         </Suspense></PageGuard>

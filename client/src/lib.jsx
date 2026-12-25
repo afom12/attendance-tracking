@@ -297,6 +297,7 @@ const ICONS = {
   eyeOff: <><path d="M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.6 3.5M6.6 6.6A17 17 0 0 0 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18" /></>,
   monitor: <><rect x="2.5" y="4" width="19" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></>,
   arrow: <path d="M5 12h14M13 6l6 6-6 6" />,
+  pulse: <path d="M3 12h4l2.5-6 4 12 2.5-6H21" />,
 };
 export const Icon = ({ name }) => <svg className="i" viewBox="0 0 24 24" aria-hidden="true">{ICONS[name]}</svg>;
 // A number with a label, for dashboards. Pass onClick to make it a filter.
