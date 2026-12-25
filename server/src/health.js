@@ -13,7 +13,7 @@ import { workingWindow } from './devices.js';
 import { local, addDays, notify } from './util.js';
 
 // The relay version this server expects. Reports from an older relay show "update the relay" under Settings check.
-export const RELAY_VERSION = '2026-12-25.2';
+export const RELAY_VERSION = '2026-12-25.3';
 export const KEEP_DAYS = 30;
 export const SILENT_MIN = 10;          // no report for this long during working hours = the office computer is red
 export const READER_DOWN_MIN = 3;      // the reader not answering for this long during working hours = red
