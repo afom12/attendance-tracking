@@ -19,7 +19,7 @@
 // Settings: relay/.env (see .env.example). Run: node --env-file=relay/.env relay/relay.mjs
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { readFileSync, writeFileSync, existsSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, existsSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { isapi, parseDeviceTime, PULL_PAGE, PULL_MAX_PAGES, PULL_OVERLAP_MIN } from '../server/src/devices.js';
@@ -27,7 +27,7 @@ import { isapi, parseDeviceTime, PULL_PAGE, PULL_MAX_PAGES, PULL_OVERLAP_MIN } f
 const eatText = d => new Date(d.getTime() + 180 * 60000).toISOString().slice(0, 19) + '+03:00';
 const localText = d => new Date(d.getTime() + 180 * 60000).toISOString().slice(0, 19).replace('T', ' ');
 // The date of this version. The cloud compares it with the version it expects (System health > Settings check).
-export const RELAY_VERSION = '2026-12-25.2';
+export const RELAY_VERSION = '2026-12-25.3';
 
 // This computer's address on the office network: the IPv4 address on the reader's network if there is one
 // (same first three numbers), otherwise the first one that is not the computer itself.
@@ -37,6 +37,8 @@ export function localAddress(readerUrl, nets = os.networkInterfaces()) {
   return (host && all.find(a => a.startsWith(host + '.'))) || all[0] || null;
 }
 const REPORT_QUEUE_MAX = 300, LOG_LINES = 20;
+// Days read from the reader again when relay/state.json was damaged (punches the cloud already has are skipped there).
+export const RECOVER_DAYS = 7;
 
 // Passwords and keys never leave this computer: the values from relay/.env are replaced wherever they appear, and
 // anything that looks like "password=...", "Bearer ..." or a web address with a login in it is hidden.
@@ -89,12 +91,30 @@ export function isQuiet(date, cfg) {
 }
 
 export function createRelay(cfg, { statePath, log: write = (...a) => console.log(`[${new Date().toISOString()}]`, ...a), now = () => new Date(), logFile = null, host = os.hostname() } = {}) {
-  const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {};
+  // state.json is the relay's memory (last good fetch, unsent reports). It is saved to a temporary file and then swapped
+  // in, so a power cut while saving cannot leave it half-written. If it is damaged anyway (on 23 Dec 2026 it was found full
+  // of spaces and the relay stopped for two days, failing at every start), it is set aside and the relay carries on,
+  // reading the last RECOVER_DAYS days from the reader again.
+  let state = {}, damaged = null;
+  if (existsSync(statePath)) {
+    try {
+      state = JSON.parse(readFileSync(statePath, 'utf8'));
+      if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('not a settings object');
+    } catch (e) {
+      state = {}; damaged = { error: e.message.slice(0, 80), kept: statePath.replace(/\.json$/i, '') + `-damaged-${Date.now()}.json` };
+      try { renameSync(statePath, damaged.kept); } catch { damaged.kept = null; }
+    }
+  }
   // The last lines this relay wrote, for the report when the log file cannot be read.
   const recent = [];
   const log = (...a) => { recent.push(`[${new Date().toISOString()}] ${a.join(' ')}`); if (recent.length > LOG_LINES) recent.shift(); write(...a); };
   let savedAt = 0;
-  const save = (force = false) => { if (force || Date.now() - savedAt > 60000) { writeFileSync(statePath, JSON.stringify(state, null, 2)); savedAt = Date.now(); } };
+  const save = (force = false) => {
+    if (!force && Date.now() - savedAt <= 60000) return;
+    writeFileSync(statePath + '.tmp', JSON.stringify(state, null, 2)); renameSync(statePath + '.tmp', statePath); savedAt = Date.now();
+  };
+  if (damaged) log(`relay/state.json was damaged (${damaged.error})${damaged.kept ? `; kept as ${path.basename(damaged.kept)}` : ''}. ` +
+    `Carrying on: the last ${RECOVER_DAYS} days are read from the reader again.`);
   // A refused login is not retried with the same password: the reader locks after a few wrong tries.
   const loginId = crypto.createHash('sha256').update(cfg.user + '\n' + cfg.pass).digest('hex');
   // Punches already delivered to the cloud (fingerprint ID + time), so each is sent once. Kept in memory only:
@@ -258,7 +278,7 @@ export function createRelay(cfg, { statePath, log: write = (...a) => console.log
     try {
       if (state.refused_login === loginId) { problem('Not fetching: the reader refused this login. Fix relay/.env and restart.'); return null; }
       const t = now();
-      const from = state.last_ok ? new Date(Date.parse(state.last_ok) - PULL_OVERLAP_MIN * 60000) : new Date(t.getTime() - cfg.firstDays * 864e5);
+      const from = state.last_ok ? new Date(Date.parse(state.last_ok) - PULL_OVERLAP_MIN * 60000) : new Date(t.getTime() - (damaged ? Math.max(cfg.firstDays, RECOVER_DAYS) : cfg.firstDays) * 864e5);
       const list = await readReader(from, t).then(l => { health.readerOk = true; health.readerOkAt = t.toISOString(); health.readerError = null; state.reader_ok_at = health.readerOkAt; return l; },
         e => { health.readerOk = false; health.readerError = e.name === 'TimeoutError' || e.name === 'AbortError' ? `No answer in time from the reader at ${cfg.reader}.` : e.message; throw e; });
       stats.readerChecks++;

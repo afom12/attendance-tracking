@@ -6,7 +6,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import net from 'node:net';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { q, q1 } from '../src/db.js';
@@ -209,6 +209,7 @@ check('outside working hours: no alert', await notes(itId, 'The office computer 
 const md5 = s => crypto.createHash('md5').update(s).digest('hex');
 const REALM = 'IP Camera(TEST)', NONCE = 'health123', PASS = 'Reader-Pass-Health';
 let readerUp = true, readerDhcp = 'static';
+const starts = [];   // every startTime the relay asked the reader for
 const reader = http.createServer((req, res) => {
   let body = '';
   req.on('data', c => body += c).on('end', () => {
@@ -220,7 +221,7 @@ const reader = http.createServer((req, res) => {
     if (req.url.startsWith('/ISAPI/System/Network/interfaces')) { res.writeHead(200, { 'content-type': 'application/xml' }); return res.end(`<NetworkInterfaceList><NetworkInterface><IPAddress><ipVersion>v4</ipVersion><addressingType>${readerDhcp}</addressingType><ipAddress>192.168.100.44</ipAddress></IPAddress></NetworkInterface></NetworkInterfaceList>`); }
     if (req.url.startsWith('/ISAPI/System/deviceInfo')) { res.writeHead(200, { 'content-type': 'application/xml' }); return res.end('<DeviceInfo><deviceName>Access Controller</deviceName><model>DS-K1T341AM</model><serialNumber>DS-K1T341AM20241101TEST</serialNumber></DeviceInfo>'); }
     if (req.url.startsWith('/ISAPI/System/time')) { const t = new Date(Date.now() + 3 * 36e5 + 240000).toISOString().slice(0, 19) + '+03:00'; res.writeHead(200, { 'content-type': 'application/xml' }); return res.end(`<Time><timeMode>manual</timeMode><localTime>${t}</localTime></Time>`); }
-    const c = JSON.parse(body).AcsEventCond;
+    const c = JSON.parse(body).AcsEventCond; starts.push(c.startTime);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ AcsEvent: { searchID: c.searchID, totalMatches: 0, numOfMatches: 0, InfoList: [], responseStatusStrg: 'NO MATCH' } }));
   });
@@ -272,6 +273,23 @@ await relay.fetchOnce();
 check('back online: the kept reports are delivered', (await q1('SELECT count(*)::int AS n FROM relay_reports')).n >= before2 + kept && relay.state.reports.length === 0, relay.state.reports.length);
 events = (await call('GET', '/api/health/events?kind=cloud_unreachable', null, it)).list;
 check('back online: the timeline says when the cloud could not be reached', events.length >= 2 && /could not reach the attendance system online/.test(events[0].message), events.map(e => e.message));
+
+// A damaged state.json: on 23 Dec 2026 the office relay's file was found full of spaces, and the relay failed at every
+// start for two days. Now it is set aside and the relay carries on, reading the last 7 days again.
+writeFileSync(statePath, ' '.repeat(2000));
+lines.length = 0; starts.length = 0;
+let healed = null; try { healed = make(); } catch (e) { lines.push('THREW ' + e.message); }
+check('damaged state.json: the relay still starts', !!healed, lines);
+check('damaged state.json: set aside, and the log says so', readdirSync(dir).some(f => /^state-damaged-\d+\.json$/.test(f)) && lines.some(l => /state\.json was damaged/.test(l)), [readdirSync(dir), lines]);
+if (healed) await healed.fetchOnce();
+const earliest = Math.min(...starts.map(s => Date.parse(s)));
+check('damaged state.json: the last 7 days are read from the reader again', Math.abs((clock - earliest) / 864e5 - 7) < 0.1, starts.slice(0, 3));
+check('damaged state.json: a good one is saved again (no temporary file left)', !!JSON.parse(readFileSync(statePath, 'utf8')).last_ok && !existsSync(statePath + '.tmp'), null);
+for (const bad of ['', 'null', '[1,2]', '{"last_ok":']) {
+  writeFileSync(statePath, bad); let ok = true; try { make(); } catch { ok = false; }
+  if (!ok) { check(`damaged state.json: survives ${JSON.stringify(bad)}`, false, null); }
+}
+check('damaged state.json: also survives empty, null, a list and a cut-off file', true, null);
 
 reader.close();
 rmSync(dir, { recursive: true, force: true });

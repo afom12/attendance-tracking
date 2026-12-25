@@ -155,14 +155,14 @@ check('device names', describeAgent(EDGE) === 'Edge on Windows' && describeAgent
 // ---------- Monitor ----------
 const dev = await call('POST', '/api/devices', { name: 'Main door', serial_no: 'DS-MON-1' }, admin);
 await fetch(`${B}/api/devices/report`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-device-key': dev.api_key }, body: JSON.stringify({ reports: [{
-  id: crypto.randomUUID(), at: new Date().toISOString(), version: '2026-12-25.2', host: 'OFFICE-PC', relay_ip: '192.168.100.20', started_at: new Date().toISOString(),
+  id: crypto.randomUUID(), at: new Date().toISOString(), version: '2026-12-25.3', host: 'OFFICE-PC', relay_ip: '192.168.100.20', started_at: new Date().toISOString(),
   reader_url: 'http://192.168.100.44', reader_ok: true, reader_ok_at: new Date().toISOString(), reader_ip: '192.168.100.44', reader_dhcp: true, reader_model: 'DS-K1T341AM', reader_serial: 'SER123' }] }) });
 const m = await call('GET', '/api/monitor', null, tk.it, DESKTOP);
 const md = m.devices?.find(d => d.id === dev.id);
 check('Monitor: the reader with address, model, serial, status, last contact, punches today', md && md.ip === '192.168.100.44' && md.model === 'DS-K1T341AM' && md.reader_serial === 'SER123'
   && md.serial_no === 'DS-MON-1' && typeof md.punches_today === 'number' && md.state_text && 'last_contact' in md, md);
 check('Monitor: DHCP warning on the reader', md.dhcp === true && /DHCP/.test(md.address_note || ''), md);
-check('Monitor: the office computer with its name, address, relay version, status, last report', (x => x && x.host === 'OFFICE-PC' && x.ip === '192.168.100.20' && x.version === '2026-12-25.2'
+check('Monitor: the office computer with its name, address, relay version, status, last report', (x => x && x.host === 'OFFICE-PC' && x.ip === '192.168.100.20' && x.version === '2026-12-25.3'
   && !x.version_old && x.status === 'green' && x.last_report)(m.relay?.[0]), m.relay);
 check('Monitor: sessions included', Array.isArray(m.sessions) && m.sessions.length > 0, null);
 check('Monitor: never a device key or a reader password', !JSON.stringify(m).includes(dev.api_key) && !/api_key|pull_secret|token_hash|user_agent/.test(JSON.stringify(m)), null);
