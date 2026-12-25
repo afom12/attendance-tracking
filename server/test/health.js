@@ -218,6 +218,7 @@ const reader = http.createServer((req, res) => {
     const ok = /^Digest /.test(auth) && f.response === md5(`${md5(`${f.username}:${REALM}:${PASS}`)}:${NONCE}:${f.nc}:${f.cnonce}:${f.qop}:${md5(`${req.method}:${f.uri}`)}`);
     if (!ok) { res.writeHead(401, { 'www-authenticate': `Digest qop="auth", realm="${REALM}", nonce="${NONCE}", stale="FALSE"` }); return res.end(''); }
     if (req.url.startsWith('/ISAPI/System/Network/interfaces')) { res.writeHead(200, { 'content-type': 'application/xml' }); return res.end(`<NetworkInterfaceList><NetworkInterface><IPAddress><ipVersion>v4</ipVersion><addressingType>${readerDhcp}</addressingType><ipAddress>192.168.100.44</ipAddress></IPAddress></NetworkInterface></NetworkInterfaceList>`); }
+    if (req.url.startsWith('/ISAPI/System/deviceInfo')) { res.writeHead(200, { 'content-type': 'application/xml' }); return res.end('<DeviceInfo><deviceName>Access Controller</deviceName><model>DS-K1T341AM</model><serialNumber>DS-K1T341AM20241101TEST</serialNumber></DeviceInfo>'); }
     if (req.url.startsWith('/ISAPI/System/time')) { const t = new Date(Date.now() + 3 * 36e5 + 240000).toISOString().slice(0, 19) + '+03:00'; res.writeHead(200, { 'content-type': 'application/xml' }); return res.end(`<Time><timeMode>manual</timeMode><localTime>${t}</localTime></Time>`); }
     const c = JSON.parse(body).AcsEventCond;
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -238,6 +239,7 @@ let relay = make();
 await relay.fetchOnce();
 let last = await q1('SELECT * FROM relay_reports ORDER BY id DESC LIMIT 1');
 check('relay: the first run sends a report (version, computer, reader reachable)', last?.version === RELAY_VERSION && last.host === 'TEST-PC' && last.reader_ok === true && last.started_at, last);
+check('relay: reader model and serial, and this computer\'s own address', last.reader_model === 'DS-K1T341AM' && last.reader_serial === 'DS-K1T341AM20241101TEST' && /^\d+\.\d+\.\d+\.\d+$/.test(last.relay_ip || ''), last);
 check('relay: reader settings read (fixed address, clock 4 min fast)', last.reader_dhcp === false && last.reader_ip === '192.168.100.44' && Math.abs(last.reader_clock_diff_sec - 3600 - 240) <= 5, last);   // the relay's clock runs an hour back here
 check('relay: the last 20 log lines, without passwords or keys', last.log.length === 20 && last.log.at(-1) === '[t] line 29' && !JSON.stringify(last.log).includes(PASS) && !JSON.stringify(last.log).includes(dev.api_key), last.log);
 const first20 = (await q1(`SELECT log FROM relay_reports WHERE report_id = $1`, [last.report_id])).log;

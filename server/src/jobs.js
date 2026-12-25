@@ -6,6 +6,7 @@ import { runAlerts } from './alerts.js';
 import { dailyBackup } from './backup.js';
 import { forgetOldKeys } from './once.js';
 import { markProcessed, checkHealth } from './health.js';
+import { forgetOldSessions } from './sessions.js';
 import { getSettings } from './db.js';
 import { today, addDays } from './util.js';
 
@@ -21,6 +22,7 @@ export async function tick() {
     try { await runAlerts(await getSettings()); done.reminders = true; } catch (e) { console.error('reminders failed', e); done.ok = false; }
     try { await dailyBackup(); } catch (e) { console.error('backup failed', e); done.ok = false; }
     try { await forgetOldKeys(); } catch (e) { console.error('cleaning old save keys failed', e); }
+    try { await forgetOldSessions(); } catch (e) { console.error('cleaning old sessions failed', e); }
     // System health: cards, alerts to IT, timeline, 30-day cleaning (also run when IT has the system open).
     try { await checkHealth(); done.health = true; } catch (e) { console.error('health check failed', e); done.ok = false; }
   } finally { busy = false; }

@@ -13,7 +13,7 @@ import { workingWindow } from './devices.js';
 import { local, addDays, notify } from './util.js';
 
 // The relay version this server expects. Reports from an older relay show "update the relay" under Settings check.
-export const RELAY_VERSION = '2026-12-25';
+export const RELAY_VERSION = '2026-12-25.2';
 export const KEEP_DAYS = 30;
 export const SILENT_MIN = 10;          // no report for this long during working hours = the office computer is red
 export const READER_DOWN_MIN = 3;      // the reader not answering for this long during working hours = red
@@ -98,14 +98,16 @@ export async function storeReports(dev, body, receivedAt = new Date()) {
       cloud_ok_at: time(r.cloud_ok_at), cloud_error: str(r.cloud_error && redact(r.cloud_error, secrets)),
       run_at: time(r.last_run?.at), fetched: int(r.last_run?.fetched), sent: int(r.last_run?.sent), queued: int(r.queued),
       last_error: str(r.last_error && redact(r.last_error, secrets)),
+      relay_ip: str(r.relay_ip, 60), reader_model: str(r.reader_model, 80), reader_serial: str(r.reader_serial, 80),
     };
     const prev = await q1('SELECT * FROM relay_reports WHERE at <= $1 ORDER BY at DESC, id DESC LIMIT 1', [at]);
     const ins = await q1(`INSERT INTO relay_reports (device_id, report_id, at, received_at, version, host, started_at, stopping, quiet, reader_url, reader_ok,
-        reader_ok_at, reader_error, reader_ip, reader_dhcp, reader_clock_diff_sec, cloud_ok_at, cloud_error, run_at, fetched, sent, queued, last_error, log)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) ON CONFLICT (report_id) DO NOTHING RETURNING id`,
+        reader_ok_at, reader_error, reader_ip, reader_dhcp, reader_clock_diff_sec, cloud_ok_at, cloud_error, run_at, fetched, sent, queued, last_error, log,
+        relay_ip, reader_model, reader_serial)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27) ON CONFLICT (report_id) DO NOTHING RETURNING id`,
       [dev.id, str(r.id, 80), at, receivedAt, row.version, row.host, row.started_at, row.stopping, row.quiet, row.reader_url, row.reader_ok, row.reader_ok_at,
         row.reader_error, row.reader_ip, row.reader_dhcp, row.reader_clock_diff_sec, row.cloud_ok_at, row.cloud_error, row.run_at, row.fetched, row.sent,
-        row.queued, row.last_error, log ? JSON.stringify(log) : null]);
+        row.queued, row.last_error, log ? JSON.stringify(log) : null, row.relay_ip, row.reader_model, row.reader_serial]);
     if (!ins) continue;
     stored++;
     if (receivedAt - at > LATE_REPORT_MIN * 60000) late.push(at);

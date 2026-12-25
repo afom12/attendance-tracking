@@ -12,11 +12,14 @@ import { approversOf, canDecide, NO_APPROVER } from './approvals.js';
 import { receive, receiveHik, contact, devicesHealth, localIp, probe, recordReach, sealSecret, pullReader, readerPeople } from './devices.js';
 import { backupStatus, backupNow, verifyNow } from './backup.js';
 import { storeReports, healthPage, healthEvents, maybeCheckHealth, lastHealth } from './health.js';
+import { listUsers, listSessions, endSession, monitor } from './accounts.js';
 import { monthReport, STATUS_FILTERS, isMonth } from './monthReport.js';
 import { KINDS, settleCorrected, reviewException, acceptException, readerCoverage } from './exceptions.js';
 import { exceptionFilter, listExceptions, exceptionSummary, dayDetails } from './exceptionViews.js';
 import { monthWorkbook, personPdf, summaryPdf, monthTitle } from './monthExport.js';
-import { loginLimiter, passwordLimiter, refuseDevice, setSessionCookie, clearSessionCookie, cleanBody, idParam } from './security.js';
+import { loginLimiter, passwordLimiter, refuseDevice, setSessionCookie, clearSessionCookie, cleanBody, idParam, readCookie, COOKIE } from './security.js';
+import jwt from 'jsonwebtoken';
+import { startSession, endSessionByToken } from './sessions.js';
 
 export const api = express.Router();
 export const iclock = express.Router();
@@ -130,11 +133,18 @@ api.post('/auth/login', loginLimiter, wrap(async (req, res) => {
   await q('UPDATE employees SET failed_logins=0, locked_until=NULL WHERE id=$1', [u.id]);
   await audit(u, 'login', 'employee', u.id, null, { ip: req.ip });
   const token = sign(u);
+  await startSession(token, u, jwt.decode(token), req);
   setSessionCookie(req, res, token);
   res.json({ token, user: { id: u.id, full_name: u.full_name, role: u.role, employee_no: u.employee_no, must_change_password: u.must_change_password } });
 }));
 // Logging out works even when the session has already ended.
-api.post('/auth/logout', (req, res) => { clearSessionCookie(req, res); res.json({ ok: true }); });
+api.post('/auth/logout', wrap(async (req, res) => {
+  const bearer = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1];
+  const token = bearer && bearer !== 'null' && bearer !== 'undefined' ? bearer : readCookie(req, COOKIE);
+  if (token) await endSessionByToken(token).catch(() => {});
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+}));
 
 api.use(auth);
 
@@ -171,6 +181,8 @@ api.post('/auth/change-password', passwordLimiter, wrap(async (req, res) => {
     [req.user.id, await bcrypt.hash(next, 10)]);
   await audit(req.user, 'change-password', 'employee', req.user.id, null, { ip: req.ip });
   const token = sign(me);
+  if (req.sessionId) await q("UPDATE sessions SET ended_at = now(), ended_reason = 'password changed' WHERE id=$1 AND ended_at IS NULL", [req.sessionId]);
+  await startSession(token, { id: req.user.id }, jwt.decode(token), req);
   setSessionCookie(req, res, token);
   res.json({ ok: true, token });
 }));
@@ -399,6 +411,21 @@ api.post('/employees/:id/reset-password', TECH, wrap(async (req, res) => {
   await audit(req.user, 'reset-password', 'employee', e.id, null, { by_role: req.user.role });
   res.json({ temp_password: temp });
 }));
+// Change only the role (User management). The same rules as the full edit above (employeeFields): only IT chooses
+// roles, only an administrator gives the administrator role or changes an administrator, an IT admin cannot change
+// their own role. Written to Change history as "role-change", like the full edit.
+api.post('/employees/:id/role', TECH, wrap(async (req, res) => {
+  const old = await q1('SELECT * FROM employees WHERE id=$1', [req.params.id]);
+  if (!old) fail(404, 'Employee not found');
+  if (old.role === 'admin' && req.user.role !== 'admin') fail(403, 'Only an administrator can change an administrator');
+  const role = String(req.body.role || '');
+  if (!ROLES.includes(role)) fail(400, 'Unknown role');
+  employeeFields({ employee_no: old.employee_no, full_name: old.full_name, role }, req.user, old);
+  if (role === old.role) return res.json({ ok: true, role });
+  await q('UPDATE employees SET role=$2 WHERE id=$1', [old.id, role]);
+  await audit(req.user, 'role-change', 'employee', old.id, { role: old.role }, { role, by_role: req.user.role });
+  res.json({ ok: true, role });
+}));
 // Switch a login off or on. The person stays employed and keeps every record; only logging in stops (and
 // their open sessions end). Ending the employment is HR's "No longer works here", which is separate.
 api.post('/employees/:id/login', TECH, wrap(async (req, res) => {
@@ -554,6 +581,11 @@ api.put('/settings', STAFF, wrap(async (req, res) => {
   res.json(await getSettings());
 }));
 api.get('/devices', TECH, wrap(async (req, res) => res.json(await devicesHealth())));
+// ---------- User management and Monitor (IT admin and administrator only) ----------
+api.get('/users', TECH, wrap(async (req, res) => res.json(await listUsers(req.user))));
+api.get('/monitor', TECH, wrap(async (req, res) => res.json(await monitor(req.user))));
+api.get('/sessions', TECH, wrap(async (req, res) => res.json(await listSessions(req.user))));
+api.post('/sessions/:id/end', TECH, wrap(async (req, res) => res.json(await endSession(req.user, req.params.id, req.sessionId))));
 // ---------- System health (IT admin and administrator only) ----------
 api.get('/health', TECH, wrap(async (req, res) => res.json(await healthPage())));
 api.get('/health/events', TECH, wrap(async (req, res) =>
