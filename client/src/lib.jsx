@@ -155,6 +155,8 @@ const AM = {
   'Employee': 'ሠራተኛ', 'Supervisor': 'ተቆጣጣሪ', 'HR officer': 'የሰው ሀብት ባለሙያ', 'IT admin': 'የአይቲ አስተዳዳሪ',
   'Administrator': 'የሥርዓት አስተዳዳሪ', 'Management': 'ማኔጅመንት', 'Role': 'ሚና',
   'Local time': 'የአካባቢ ሰዓት', 'This computer': 'ይህ ኮምፒውተር',
+  'Forgot your password? Ask IT to reset it.': 'የይለፍ ቃልዎን ረስተዋል? አዲስ እንዲያዘጋጅልዎ የአይቲ ክፍሉን ይጠይቁ።',
+  'User management': 'የተጠቃሚዎች አስተዳደር', 'Monitor': 'ክትትል', 'System health': 'የሥርዓቱ ጤንነት',
   // Weekdays: t(WEEKDAYS[n]) gives the day in the chosen language on any page.
   'Monday': 'ሰኞ', 'Tuesday': 'ማክሰኞ', 'Wednesday': 'ረቡዕ', 'Thursday': 'ሐሙስ', 'Friday': 'ዓርብ', 'Saturday': 'ቅዳሜ', 'Sunday': 'እሑድ',
 };

@@ -240,3 +240,22 @@ CREATE TABLE IF NOT EXISTS health_events (
 CREATE INDEX IF NOT EXISTS health_events_at ON health_events (at DESC);
 -- Small facts the health check keeps between runs: when it last ran, which alerts are open, which unknown IDs were seen.
 CREATE TABLE IF NOT EXISTS health_state (key text PRIMARY KEY, value jsonb, updated_at timestamptz NOT NULL DEFAULT now());
+
+-- ===== Sessions and IT pages (Dec 2026) =====
+-- One row per login session (a signed token), so IT can see who is logged in, from where, and sign a session out.
+-- The token itself is never stored: only its SHA-256 (token_hash). v is the person's session number when it began
+-- (a new password or a switched-off login raises employees.token_version and ends it). last_seen is written at
+-- most once a minute. Kept 30 days (jobs.js).
+CREATE TABLE IF NOT EXISTS sessions (
+  id bigserial PRIMARY KEY, token_hash text NOT NULL UNIQUE, employee_id int NOT NULL REFERENCES employees ON DELETE CASCADE,
+  v int NOT NULL DEFAULT 0, started_at timestamptz NOT NULL DEFAULT now(), last_seen timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz, ip text, user_agent text,
+  ended_at timestamptz, ended_by int REFERENCES employees, ended_reason text);
+CREATE INDEX IF NOT EXISTS sessions_seen ON sessions (last_seen DESC);
+CREATE INDEX IF NOT EXISTS sessions_employee ON sessions (employee_id);
+CREATE INDEX IF NOT EXISTS audit_log_login ON audit_log (user_id, created_at DESC) WHERE action = 'login';
+-- What the office relay knows about itself and the reader, for Monitor: the office computer's own network address,
+-- and the reader's model and serial number (from the reader, when it answers).
+ALTER TABLE relay_reports ADD COLUMN IF NOT EXISTS relay_ip text;
+ALTER TABLE relay_reports ADD COLUMN IF NOT EXISTS reader_model text;
+ALTER TABLE relay_reports ADD COLUMN IF NOT EXISTS reader_serial text;

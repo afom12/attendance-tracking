@@ -1,7 +1,9 @@
 import jwt from 'jsonwebtoken';
+import crypto from 'node:crypto';
 import { q, q1 } from './db.js';
 import { config } from './config.js';
 import { COOKIE, readCookie, sameOrigin } from './security.js';
+import { tokenHash, touchSession } from './sessions.js';
 
 // All business dates and times are East Africa Time (UTC+3, no daylight saving).
 // COMPANY_TZ names the same zone for screens that format times themselves (the sidebar clock); the offset
@@ -28,7 +30,8 @@ export const parseLocal = s => {
 
 export const SECRET = config.jwtSecret;
 // `v` is the person's session number: it goes up when their password changes, which ends every older session.
-export const sign = u => jwt.sign({ id: u.id, v: u.token_version || 0 }, SECRET, { algorithm: 'HS256', expiresIn: `${config.sessionHours}h` });
+// jwtid: each token is unique, so two logins in the same second are two sessions (sessions.js), not one.
+export const sign = u => jwt.sign({ id: u.id, v: u.token_version || 0 }, SECRET, { algorithm: 'HS256', expiresIn: `${config.sessionHours}h`, jwtid: crypto.randomUUID() });
 
 export class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 export const fail = (status, message) => { throw new HttpError(status, message); };
@@ -42,12 +45,18 @@ export const auth = wrap(async (req, res, next) => {
   if (token !== bearer && !['GET', 'HEAD'].includes(req.method) && !sameOrigin(req)) fail(403, 'This request did not come from the attendance system');
   let payload;
   try { payload = jwt.verify(token, SECRET, { algorithms: ['HS256'] }); } catch { fail(401, 'Please log in'); }
-  const u = await q1('SELECT id, employee_no, full_name, role, department_id, shift_id, active, login_disabled, must_change_password, track_attendance, token_version FROM employees WHERE id=$1', [payload.id]);
+  // The person and this token's session (sessions.js) in one query.
+  const u = await q1(`SELECT e.id, e.employee_no, e.full_name, e.role, e.department_id, e.shift_id, e.active, e.login_disabled, e.must_change_password,
+      e.track_attendance, e.token_version, s.id AS session_id, s.last_seen AS session_seen, s.ended_at AS session_ended
+    FROM employees e LEFT JOIN sessions s ON s.token_hash = $2 WHERE e.id=$1`, [payload.id, tokenHash(token)]);
   if (!u || !u.active) fail(401, 'Account is not active');
   if (u.login_disabled) fail(401, LOGIN_OFF);
   if ((payload.v || 0) !== u.token_version) fail(401, 'Please log in again');
-  delete u.token_version;
-  delete u.login_disabled;
+  // IT signed this session out (Monitor).
+  if (u.session_ended) fail(401, 'You were signed out. Please log in again.');
+  await touchSession(token, payload, u, req);
+  req.sessionId = u.session_id || null;
+  for (const k of ['token_version', 'login_disabled', 'session_id', 'session_seen', 'session_ended']) delete u[k];
   // FR-02: with a temporary password, the only thing a user may do is choose their own.
   if (u.must_change_password && !['/me', '/auth/change-password'].includes(req.path))
     fail(403, 'Choose your own password first');

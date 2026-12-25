@@ -27,7 +27,15 @@ import { isapi, parseDeviceTime, PULL_PAGE, PULL_MAX_PAGES, PULL_OVERLAP_MIN } f
 const eatText = d => new Date(d.getTime() + 180 * 60000).toISOString().slice(0, 19) + '+03:00';
 const localText = d => new Date(d.getTime() + 180 * 60000).toISOString().slice(0, 19).replace('T', ' ');
 // The date of this version. The cloud compares it with the version it expects (System health > Settings check).
-export const RELAY_VERSION = '2026-12-25';
+export const RELAY_VERSION = '2026-12-25.2';
+
+// This computer's address on the office network: the IPv4 address on the reader's network if there is one
+// (same first three numbers), otherwise the first one that is not the computer itself.
+export function localAddress(readerUrl, nets = os.networkInterfaces()) {
+  const all = Object.values(nets).flat().filter(n => n && (n.family === 'IPv4' || n.family === 4) && !n.internal).map(n => n.address);
+  const host = /\/\/(?:[^@/]*@)?(\d+\.\d+\.\d+)\.\d+/.exec(readerUrl || '')?.[1];
+  return (host && all.find(a => a.startsWith(host + '.'))) || all[0] || null;
+}
 const REPORT_QUEUE_MAX = 300, LOG_LINES = 20;
 
 // Passwords and keys never leave this computer: the values from relay/.env are replaced wherever they appear, and
@@ -98,7 +106,7 @@ export function createRelay(cfg, { statePath, log: write = (...a) => console.log
   // What the report says: whether the reader and the cloud answered, and what the last run did.
   const startedAt = now();
   const health = { readerOk: null, readerOkAt: state.reader_ok_at || null, readerError: null, cloudOkAt: state.cloud_ok_at || null, cloudError: null,
-    lastRun: null, readerIp: null, readerDhcp: null, readerClockDiff: null, settingsAt: 0 };
+    lastRun: null, readerIp: null, readerDhcp: null, readerClockDiff: null, readerModel: null, readerSerial: null, settingsAt: 0 };
   let lastReportAt = 0, lastReportKey = null, lastSendTry = 0, reporting = false;
   state.reports ||= [];
   const secrets = [cfg.pass, cfg.deviceKey, cfg.cronSecret];
@@ -145,6 +153,13 @@ export function createRelay(cfg, { statePath, log: write = (...a) => console.log
       }
     } catch { /* not every model answers this */ }
     try {
+      const d = await isapi(cfg.reader, '/ISAPI/System/deviceInfo', opts);
+      if (d.status === 200) {
+        health.readerModel = /<model>\s*([^<]+?)\s*</i.exec(d.text)?.[1] || null;
+        health.readerSerial = /<serialNumber>\s*([^<]+?)\s*</i.exec(d.text)?.[1] || null;
+      }
+    } catch { /* not every model answers this */ }
+    try {
       const c = await isapi(cfg.reader, '/ISAPI/System/time', opts), sent = now();
       const at = c.status === 200 && parseDeviceTime(/<localTime>\s*([^<]+?)\s*</i.exec(c.text)?.[1]);
       health.readerClockDiff = at ? Math.round((at.getTime() - sent.getTime()) / 1000) : null;
@@ -157,6 +172,7 @@ export function createRelay(cfg, { statePath, log: write = (...a) => console.log
       id: crypto.randomUUID(), at: t.toISOString(), version: RELAY_VERSION, host, started_at: startedAt.toISOString(),
       reader_url: cfg.reader.replace(/\/\/[^/@]*@/, '//'), reader_ok: health.readerOk, reader_ok_at: health.readerOkAt, reader_error: health.readerError && redact(health.readerError, secrets),
       reader_ip: health.readerIp, reader_dhcp: health.readerDhcp, reader_clock_diff_sec: health.readerClockDiff,
+      reader_model: health.readerModel, reader_serial: health.readerSerial, relay_ip: localAddress(cfg.reader),
       cloud_ok_at: health.cloudOkAt, cloud_error: health.cloudError && redact(health.cloudError, secrets),
       last_run: health.lastRun, last_error: state.last_error ? redact(state.last_error, secrets) : null, quiet: isQuiet(t, cfg),
       queued: state.reports.length, log: logLines.map(l => redact(l, secrets)), ...extra,

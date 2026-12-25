@@ -3,7 +3,11 @@
 The relay is the small program on the office computer that reads the fingerprint reader and sends the
 punches to the attendance system.
 
-**This update (25 Dec 2026, version 2026-12-25):** the relay now reports on itself to the attendance system
+**This update (25 Dec 2026, version 2026-12-25.2):** the relay now also tells the attendance system this
+computer's own network address and the reader's model and serial number. The IT admin sees them on the new
+page **Monitor**. How punches are read and sent does not change.
+
+The update before it (version 2026-12-25): the relay reports on itself to the attendance system
 every 5 minutes, even when the reader does not answer: whether it reaches the reader, the last error in plain
 words and its last 20 log lines (passwords and keys are removed first). If the internet is down it keeps the
 reports and sends them when it is back. The IT admin sees all of this on the page **System health**, so nobody
@@ -35,11 +39,13 @@ not touched.
    starting it again. Then it waits 30 seconds.
 5. At the end you should see:
    - **[OK] The relay is running.**
-   - in the last lines: **Relay started (version 2026-12-25 on <computer name>): … Reader checked every 10 s …**
+   - in the last lines: **Relay started (version 2026-12-25.2 on <computer name>): … Reader checked every 10 s …**
 6. Press any key to close the window. Then punch once at the reader: within about 20 seconds the punch is on
    the Dashboard. The log (`C:\attendance-relay\logs\relay.log`) then shows **Sent 1 new punch**.
 7. Ask the IT admin to open **System health** in the attendance system: card 1 (Office computer) shows this
-   computer's name and **Relay version 2026-12-25**, and card 6 (Settings check) no longer says the relay is old.
+   computer's name and **Relay version 2026-12-25.2**, and card 6 (Settings check) no longer says the relay is old.
+   On **Monitor**, the office computer row shows this computer's local IP, and the reader row shows its model
+   and serial number (within about 5 minutes).
 
 If the relay folder is not C:\attendance-relay, open a Command Prompt in the extracted folder and run:
 `UPDATE-RELAY.cmd "D:\path\to\the\relay\folder"`

@@ -25,6 +25,8 @@ const Notifications = page(() => import('./pages/Notifications.jsx'));
 const Person = page(() => import('./pages/Person.jsx'));
 const Dashboard = page(() => import('./pages/Dashboard.jsx'));
 const SystemHealth = page(() => import('./pages/Health.jsx'), 'SystemHealth');
+const UserManagement = page(() => import('./pages/Users.jsx'), 'UserManagement');
+const Monitor = page(() => import('./pages/Monitor.jsx'), 'Monitor');
 
 // A page that could not be downloaded (no connection, or the system was updated while the page was open) shows a
 // message with a button instead of a blank screen.
@@ -43,7 +45,7 @@ const Waiting = ({ children }) => <main className="page-wait"><Brand /><p role="
 
 // IT admin sees what HR sees (STAFF) but decides nothing (not in DECIDE); the server enforces the same.
 const TEAM = ['supervisor', 'hr', 'it_admin', 'admin', 'management'], DECIDE = ['supervisor', 'hr', 'admin', 'management'], STAFF = ['hr', 'it_admin', 'admin'];
-// System health is for IT only (the server refuses everyone else). HR keeps the reader banner on the Dashboard.
+// The IT pages are for IT only (the server refuses everyone else). HR keeps the reader banner on the Dashboard.
 const TECH = ['it_admin', 'admin'];
 const NAV = [
   { group: 'Overview', items: [{ to: '/', label: 'Dashboard', icon: 'grid', roles: TEAM }] },
@@ -62,7 +64,10 @@ const NAV = [
     { to: '/employees', label: 'Employees', icon: 'id', roles: STAFF, count: 'people' },
     { to: '/reports', label: 'Reports', icon: 'chart', roles: TEAM },
     { to: '/settings', label: 'Settings', icon: 'sliders', roles: STAFF }] },
-  { group: 'System', items: [{ to: '/health', label: 'System health', icon: 'pulse', roles: TECH, dot: 'health' }] },
+  { group: 'IT', items: [
+    { to: '/users', label: 'User management', icon: 'key', roles: TECH },
+    { to: '/monitor', label: 'Monitor', icon: 'monitor', roles: TECH },
+    { to: '/health', label: 'System health', icon: 'pulse', roles: TECH, dot: 'health' }] },
 ];
 // A small red dot, with words for screen readers: something in System health is not working.
 const RedDot = () => <span className="health-dot" role="img" aria-label="Something is not working" title="Something is not working" />;
@@ -103,7 +108,7 @@ function Login({ onDone }) {
         <Field label={t('Password')}><PasswordInput autoComplete="current-password" value={f.password} onChange={e => setF({ ...f, password: e.target.value })} required /></Field>
         <ErrorNote>{act.error}</ErrorNote>
         <button className="primary" disabled={act.busy}>{act.busy ? 'Logging in…' : t('Log in')}</button>
-        <small style={{ textAlign: 'center' }}>Forgot your password? Ask HR to set a new one for you.</small>
+        <small style={{ textAlign: 'center' }}>{t('Forgot your password? Ask IT to reset it.')}</small>
         <div className="switches"><PrefSwitches /></div>
         <ThemePicker />
       </form>
@@ -219,6 +224,8 @@ export default function App() {
           {can('/reports') && <Route path="/reports" element={<Reports user={user} />} />}
           {can('/settings') && <Route path="/settings" element={<Settings user={user} />} />}
           {can('/health') && <Route path="/health" element={<SystemHealth />} />}
+          {can('/users') && <Route path="/users" element={<UserManagement />} />}
+          {can('/monitor') && <Route path="/monitor" element={<Monitor />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         </Suspense></PageGuard>
